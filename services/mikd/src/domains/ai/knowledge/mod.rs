@@ -20,6 +20,7 @@ use tantivy::{
     Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
     collector::TopDocs,
     doc,
+    indexer::IndexWriterOptions,
     query::{BooleanQuery, Query, TermQuery},
     schema::{
         Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
@@ -35,6 +36,17 @@ const MAX_CORPUS_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 1024;
 const CHUNK_SIZE: usize = 900;
 const MAX_EXCERPTS: usize = 4;
+
+fn index_writer(index: &Index, workers: usize) -> tantivy::Result<IndexWriter> {
+    // Tantivy requires at least 15 MB of indexing memory per worker.
+    index.writer_with_options(
+        IndexWriterOptions::builder()
+            .num_worker_threads(workers)
+            .memory_budget_per_thread(16 * 1024 * 1024)
+            .num_merge_threads(1)
+            .build(),
+    )
+}
 
 /// Click targets are canonical public Wiki pages produced by the knowledge tools, not arbitrary
 /// links from an answer or a Wiki excerpt. This check never performs a request.
@@ -300,9 +312,7 @@ impl Builder {
         };
         let index = Index::create_in_ram(schema.build());
         index.tokenizers().register("icu", IcuTokenizer);
-        let writer = index
-            .writer_with_num_threads::<TantivyDocument>(1, 24 * 1024 * 1024)
-            .map_err(io::Error::other)?;
+        let writer = index_writer(&index, 1).map_err(io::Error::other)?;
         Ok(Self {
             index,
             writer,

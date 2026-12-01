@@ -2,8 +2,11 @@
 mod disk;
 
 use self::disk::DiskCache;
-use super::{super::tokenizer::IcuTokenizer, WikiEdition, mediawiki::Api};
-use rayon::{ThreadPool, ThreadPoolBuilder};
+use super::{
+    super::{index_writer, tokenizer::IcuTokenizer},
+    WikiEdition,
+    mediawiki::Api,
+};
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,7 +14,7 @@ use std::{
     io,
     num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     thread::available_parallelism,
     time::{Duration, Instant},
 };
@@ -19,14 +22,14 @@ use tantivy::{
     Index, IndexReader, ReloadPolicy, TantivyDocument, Term,
     collector::TopDocs,
     directory::MmapDirectory,
-    indexer::IndexWriterOptions,
     query::{BooleanQuery, BoostQuery, PhraseQuery, Query, TermQuery},
     schema::{
         Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
     },
     tokenizer::{TokenStream, Tokenizer},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::task::AbortOnDropHandle;
 use unicode_normalization::UnicodeNormalization;
 
 const REFRESH_INTERVAL: Duration = Duration::from_hours(24);
@@ -42,7 +45,7 @@ const MAX_QUERY_BYTES: usize = 512;
 const MAX_TERMS: usize = 24;
 const MAX_MATCHES: usize = 8;
 const TITLE_DOCUMENT_OVERHEAD: usize = size_of::<u64>() + 2 * size_of::<u32>();
-const INDEX_MEMORY: usize = 24 * 1024 * 1024;
+const MAX_INDEX_WRITERS: usize = 2;
 const TITLES_PER_WRITER: usize = 20_000;
 
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
@@ -159,7 +162,6 @@ impl Catalog {
 
 pub(super) struct CatalogBuilder {
     build_slots: Arc<Semaphore>,
-    workers: OnceLock<Option<ThreadPool>>,
     parallelism: usize,
     disk: Option<Arc<DiskCache>>,
 }
@@ -173,16 +175,16 @@ impl CatalogBuilder {
     }
 
     fn new(parallelism: usize) -> Self {
+        let parallelism = parallelism.clamp(1, MAX_INDEX_WRITERS);
         Self {
             build_slots: Arc::new(Semaphore::new(parallelism)),
-            workers: OnceLock::new(),
             parallelism,
             disk: None,
         }
     }
 
     pub(super) fn parallelism(&self) -> usize {
-        self.parallelism.min(WikiEdition::all().len().max(1))
+        self.parallelism
     }
 
     async fn restore(&self, edition: WikiEdition) -> Option<Snapshot> {
@@ -225,7 +227,7 @@ impl CatalogBuilder {
             .await
             .map_err(io::Error::other)?;
         let disk = self.disk.clone();
-        let build = move || {
+        AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
             let path = disk.as_ref().and_then(|cache| cache.path(edition));
             let digest = catalog_digest(&entries);
             let unchanged = current.as_ref().filter(|index| index.digest == digest);
@@ -258,23 +260,9 @@ impl CatalogBuilder {
                 || TitleIndex::build(&entries, digest, workers).map(Arc::new),
                 |index| Ok(index.clone()),
             )
-        };
-        if let Some(workers) = self
-            .workers
-            .get_or_init(|| catalog_workers(self.parallelism()))
-        {
-            let (result, wait) = oneshot::channel();
-            workers.spawn(move || {
-                if !result.is_closed() {
-                    drop(result.send(build()));
-                }
-            });
-            wait.await.map_err(|_| build_interrupted())?
-        } else {
-            tokio::task::spawn_blocking(build)
-                .await
-                .map_err(|_| build_interrupted())?
-        }
+        }))
+        .await
+        .map_err(io::Error::other)?
     }
 }
 
@@ -291,19 +279,6 @@ fn reserve_index_workers(
         permits.merge(extra);
     }
     permits
-}
-
-fn catalog_workers(parallelism: usize) -> Option<ThreadPool> {
-    ThreadPoolBuilder::new()
-        .num_threads(parallelism)
-        .thread_name(|index| format!("mikd-wiki-catalog-{index}"))
-        .panic_handler(drop)
-        .build()
-        .ok()
-}
-
-fn build_interrupted() -> io::Error {
-    io::Error::other("Minecraft Wiki catalog build did not complete")
 }
 
 fn catalog_digest(entries: &[Entry]) -> [u8; 32] {
@@ -521,15 +496,7 @@ impl TitleIndex {
         persistent_digest: Option<[u8; 32]>,
     ) -> io::Result<()> {
         index.tokenizers().register("icu", IcuTokenizer);
-        let mut writer = index
-            .writer_with_options::<TantivyDocument>(
-                IndexWriterOptions::builder()
-                    .num_worker_threads(workers)
-                    .num_merge_threads(1)
-                    .memory_budget_per_thread(INDEX_MEMORY)
-                    .build(),
-            )
-            .map_err(index_error)?;
+        let mut writer = index_writer(index, workers).map_err(index_error)?;
         if persistent_digest.is_some() {
             writer.delete_all_documents().map_err(index_error)?;
         }
@@ -872,17 +839,18 @@ mod tests {
 
     #[test]
     fn large_catalogs_can_use_spare_cores_without_blocking_other_builds() {
-        let slots = Arc::new(Semaphore::new(4));
+        let builder = CatalogBuilder::new(32);
+        let slots = builder.build_slots;
         let small = reserve_index_workers(&slots, slots.clone().try_acquire_owned().unwrap(), 100);
         let large =
             reserve_index_workers(&slots, slots.clone().try_acquire_owned().unwrap(), 80_000);
         assert_eq!(small.num_permits(), 1);
-        assert_eq!(large.num_permits(), 3);
+        assert_eq!(large.num_permits(), MAX_INDEX_WRITERS - 1);
         drop(small);
         drop(large);
         let alone =
             reserve_index_workers(&slots, slots.clone().try_acquire_owned().unwrap(), 80_000);
-        assert_eq!(alone.num_permits(), 4);
+        assert_eq!(alone.num_permits(), MAX_INDEX_WRITERS);
     }
 
     #[tokio::test]
@@ -987,7 +955,8 @@ mod tests {
                 .await
                 .unwrap();
             println!(
-                "budget={parallelism} titles=80000 elapsed={:?}",
+                "writers={} titles=80000 elapsed={:?}",
+                builder.parallelism(),
                 start.elapsed()
             );
             assert_eq!(

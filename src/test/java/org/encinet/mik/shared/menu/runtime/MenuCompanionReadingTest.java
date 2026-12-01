@@ -1,8 +1,10 @@
 package org.encinet.mik.shared.menu.runtime;
 
 import org.encinet.mik.shared.menu.runtime.layout.MenuReadingParameters;
+import org.encinet.mik.shared.menu.runtime.layout.MenuViewportLayout;
 import org.encinet.mik.shared.menu.runtime.layout.SceneGeometry;
 import org.encinet.mik.shared.menu.runtime.space.FloatingMenuAnchorResolver;
+import org.encinet.mik.shared.menu.runtime.space.FloatingMenuWorldSpace;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
@@ -15,6 +17,33 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MenuCompanionReadingTest {
+    @Test void aManuallyPlacedWindowAndItsCompanionUseTheFittedPageScaleAtTheChosenPosition() {
+        var world = new FloatingMenuTestWorld();
+        var eye = new Location(world.world(), 0, 64, 0);
+        var forward = new Vector(0, 0, 1);
+        var preferences = FloatingMenuPreferences.DEFAULT;
+        var view = new MenuPresentation();
+        var placed = new FloatingMenuAnchorResolver.ReadingFrame(MenuViewportLayout.scale(preferences.layout().factor()),
+                1.2, .1, 15).at(eye, forward);
+        view.retainWindowPlacement(placed, eye);
+        var popup = MenuPopover.attached(UiKey.named("source"), Component.text("Details"),
+                Ui.stack().size(new UiSize(180, 800)).build(), Component.text("Close"));
+        var scene = MenuScene.screen("moved").viewport(new UiSize(1200,1200)).popover(popup)
+                .content(Ui.stack().size(new UiSize(240, 1000)).child(Ui.button(Component.text("Open")).key("source").build()).build()).build();
+        var geometry = view.measure(scene, preferences, true, (content, _) -> content);
+        var anchor = view.placement(geometry, preferences, true)
+                .solve(eye, forward, new FloatingMenuWorldSpace(world.world())).anchor().orElseThrow();
+        assertEquals(placed.origin(), anchor.origin());
+        assertTrue(anchor.spatialScale() < placed.spatialScale());
+        assertEquals(MenuViewportLayout.scale(geometry.layoutScale()), anchor.spatialScale(), 1e-8);
+        var base = SceneGeometry.measureBase(scene, preferences.typographyFactor(), preferences.fieldOfView(),
+                preferences.layout().factor(), preferences.theme());
+        var reading = MenuReadingParameters.from(eye, anchor, preferences.fieldOfView(), base.layoutScale());
+        var expected = base.withPopover(scene, preferences.typographyFactor(), preferences.fieldOfView(), preferences.theme(), reading);
+        assertTrue(expected.popover().relativeScale() < 1);
+        assertEquals(expected.popover().relativeScale(), geometry.popover().relativeScale(), 1e-8);
+    }
+
     @Test void aSideSourceInAViewerCenteredSceneStillHasAUsableReadingBudget() {
         var world = new FloatingMenuTestWorld();
         var eye = new Location(world.world(), 0, 64, 0);

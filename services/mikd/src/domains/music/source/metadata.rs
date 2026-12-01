@@ -176,23 +176,24 @@ pub(super) fn total(value: &Value, fallback: usize) -> i32 {
     i32::try_from(number(value).unwrap_or(fallback as u64)).unwrap_or(i32::MAX)
 }
 
-pub(super) fn lyrics(value: &Value) -> LyricsText {
-    if let Some(original) = value.as_str() {
-        return LyricsText {
-            original: original.into(),
-            ..Default::default()
-        };
-    }
-    let field = |keys: &[&str]| {
+pub(super) fn lyrics(value: Value) -> LyricsText {
+    let mut fields = match value {
+        Value::String(original) => {
+            return LyricsText {
+                original,
+                ..Default::default()
+            };
+        }
+        Value::Object(fields) => fields,
+        _ => return LyricsText::default(),
+    };
+    let mut field = |keys: &[&str]| {
         keys.iter()
-            .find_map(|key| {
-                value
-                    .get(key)?
-                    .as_str()
-                    .filter(|text| !text.trim().is_empty())
+            .find_map(|key| match fields.remove(*key)? {
+                Value::String(text) if !text.trim().is_empty() => Some(text),
+                _ => None,
             })
             .unwrap_or_default()
-            .to_owned()
     };
     let direct = LyricsText {
         original: field(&["lyric", "lrc", "lxlyric", "original"]),
@@ -204,7 +205,7 @@ pub(super) fn lyrics(value: &Value) -> LyricsText {
     }
     ["data", "result", "body"]
         .iter()
-        .filter_map(|key| value.get(key))
+        .filter_map(|key| fields.remove(*key))
         .map(lyrics)
         .find(|lyrics| *lyrics != LyricsText::default())
         .unwrap_or_default()

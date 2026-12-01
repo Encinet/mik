@@ -157,12 +157,12 @@ public final class MusicWorkspace implements AutoCloseable {
             }
             safe(player, () -> {
                 var current = registry.target(device.id()).members().getFirst();
-                UUID target = current.group() == null ? current.id() : current.group();
+                UUID target = current.playbackTargetId();
                 Runnable show = () -> safe(player, () -> {
                     if (!player.isOnline() || !opening.equals(deviceOpenings.get(player.getUniqueId()))) return;
                     // Membership may change while discovery or the personal record is being saved.
                     var latest = registry.target(device.id()).members().getFirst();
-                    UUID selected = latest.group() == null ? latest.id() : latest.group();
+                    UUID selected = latest.playbackTargetId();
                     registry.playbackTarget(selected);
                     open(player);
                     selectTarget(player,selected);
@@ -536,13 +536,13 @@ public final class MusicWorkspace implements AutoCloseable {
         CompletableFuture<T> future;
         try { future = operation.get(); }
         catch (Exception error) { state.finish(key, ticket, failure(player, error)); redraw(player); return; }
-        redraw(player);
         future.whenComplete((result, error) -> main(() -> {
             if (!owns(player, state)) return;
             if (!state.finish(key, ticket, error == null ? null : failure(player, error))) return;
             if (error == null) safe(player, () -> applied.accept(result));
             redraw(player);
         }));
+        if (state.busy(key)) redraw(player);
     }
     <T> void persist(Player player, TaskKey key, Supplier<CompletableFuture<T>> operation, Consumer<T> applied, MenuInputForm.Completion completion) {
         var state = state(player);
@@ -553,7 +553,6 @@ public final class MusicWorkspace implements AutoCloseable {
         catch (Exception error) {
             var code = failure(player,error); state.finish(key,ticket,code); completion.failure(problem(player,code)); redraw(player); return;
         }
-        redraw(player);
         future.whenComplete((result,error) -> main(() -> {
             var code = error == null ? null : failure(player,error);
             state.finish(key,ticket,code);
@@ -564,6 +563,7 @@ public final class MusicWorkspace implements AutoCloseable {
             }
             if (owns(player,state)) redraw(player);
         }));
+        if (state.busy(key)) redraw(player);
     }
     List<UiNode> taskStatus(Player player, MusicWorkspaceState state, TaskKey key) {
         var task = state.tasks.get(key);

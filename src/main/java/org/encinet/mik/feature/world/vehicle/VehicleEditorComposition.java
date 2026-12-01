@@ -22,7 +22,7 @@ final class VehicleEditorComposition {
     }
 
     static Primary primary(VehicleEditorRoute route) {
-        return route instanceof Model || route == Utilities.INSTANCE || route == Facing.INSTANCE
+        return route instanceof Model || route == Utilities.INSTANCE
                 ? Primary.ACTIONS : Primary.ITEMS;
     }
 
@@ -72,6 +72,7 @@ final class VehicleEditorComposition {
             case Workspace _ -> "workspace";
             case Utilities _ -> "utilities";
             case Facing _ -> "facing";
+            case Rotation _ -> "rotation";
             case Center _ -> "center";
             case Kinds _ -> "kinds";
             case Parameters _ -> "parameters";

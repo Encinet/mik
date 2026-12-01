@@ -1,12 +1,18 @@
 package org.encinet.mik.feature.world.plot.protection;
 
+import com.destroystokyo.paper.event.block.BlockDestroyEvent;
+import io.papermc.paper.event.block.BlockPreDispenseEvent;
+import io.papermc.paper.event.block.TargetHitEvent;
 import org.encinet.mik.shared.role.RolePermissions;
 
 import org.bukkit.World;
 import org.bukkit.Material;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.data.AnaloguePowerable;
+import org.bukkit.block.data.Powerable;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.ArmorStand;
@@ -20,13 +26,28 @@ import org.bukkit.entity.LeashHitch;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BellRingEvent;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockFadeEvent;
+import org.bukkit.event.block.BlockFormEvent;
 import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockGrowEvent;
+import org.bukkit.event.block.BlockPhysicsEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockReceiveGameEvent;
+import org.bukkit.event.block.BlockRedstoneEvent;
+import org.bukkit.event.block.BlockSpreadEvent;
+import org.bukkit.event.block.CrafterCraftEvent;
+import org.bukkit.event.block.FluidLevelChangeEvent;
+import org.bukkit.event.block.LeavesDecayEvent;
+import org.bukkit.event.block.MoistureChangeEvent;
+import org.bukkit.event.block.NotePlayEvent;
+import org.bukkit.event.block.SpongeAbsorbEvent;
+import org.bukkit.event.block.TNTPrimeEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -133,6 +154,15 @@ public final class PlotProtection implements Listener {
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK && event.getAction() != Action.PHYSICAL) return;
         Block block = event.getClickedBlock();
         boolean physical = event.getAction() == Action.PHYSICAL;
+        if (blockUpdatesDisabled(block)) {
+            if (physical) {
+                event.setCancelled(true);
+                return;
+            }
+            var data = block.getBlockData();
+            if (data instanceof Powerable || data instanceof AnaloguePowerable)
+                event.setUseInteractedBlock(Event.Result.DENY);
+        }
         PlotPermission action = PlotInteractionActions.block(block.getType(),
                 !physical && block.getState(false) instanceof InventoryHolder, physical,
                 !physical && event.getItem() != null ? event.getItem().getType() : Material.AIR);
@@ -160,6 +190,10 @@ public final class PlotProtection implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void physicalEntity(EntityInteractEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) {
+            event.setCancelled(true);
+            return;
+        }
         Player player = actor(event.getEntity());
         if (player == null) return;
         PlotPermission permission = PlotInteractionActions.block(event.getBlock().getType(), false, true);
@@ -378,6 +412,10 @@ public final class PlotProtection implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void cauldron(CauldronLevelChangeEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) {
+            event.setCancelled(true);
+            return;
+        }
         if (!(event.getEntity() instanceof Player player)) return;
         PlotPermission action = switch (event.getReason()) {
             case BUCKET_FILL, BUCKET_EMPTY, BOTTLE_FILL, BOTTLE_EMPTY -> PlotPermission.BUCKET;
@@ -389,9 +427,10 @@ public final class PlotProtection implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void inventoryMove(InventoryMoveItemEvent event) {
+        List<Location> destinations = inventoryLocations(event.getDestination());
         for (Location source : inventoryLocations(event.getSource())) {
-            for (Location destination : inventoryLocations(event.getDestination())) {
-                if (crosses(source, destination)) {
+            for (Location destination : destinations) {
+                if (blockUpdatesDisabled(source) || blockUpdatesDisabled(destination) || crosses(source, destination)) {
                     event.setCancelled(true);
                     return;
                 }
@@ -402,7 +441,7 @@ public final class PlotProtection implements Listener {
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void inventoryPickup(InventoryPickupItemEvent event) {
         for (Location destination : inventoryLocations(event.getInventory())) {
-            if (crosses(event.getItem().getLocation(), destination)) {
+            if (blockUpdatesDisabled(destination) || crosses(event.getItem().getLocation(), destination)) {
                 event.setCancelled(true);
                 return;
             }
@@ -456,22 +495,37 @@ public final class PlotProtection implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void ignite(BlockIgniteEvent event) {
-        if (event.getPlayer() != null && !allowed(event.getPlayer(), event.getBlock(), "ignite")) event.setCancelled(true);
+        if (blockUpdatesDisabled(event.getBlock())
+                || event.getPlayer() != null && !allowed(event.getPlayer(), event.getBlock(), "ignite")) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void fertilize(BlockFertilizeEvent event) {
-        if (event.getPlayer() == null) return;
+        if (blockUpdatesDisabled(event.getBlock())) {
+            event.setCancelled(true);
+            return;
+        }
         for (BlockState state : event.getBlocks()) {
-            if (!allowed(event.getPlayer(), state.getBlock(), "modify")) { event.setCancelled(true); return; }
+            if (blockUpdatesDisabled(state.getBlock())
+                    || event.getPlayer() != null && !allowed(event.getPlayer(), state.getBlock(), "modify")) {
+                event.setCancelled(true);
+                return;
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void grow(StructureGrowEvent event) {
-        if (event.getPlayer() == null) return;
+        if (blockUpdatesDisabled(event.getLocation())) {
+            event.setCancelled(true);
+            return;
+        }
         for (BlockState state : event.getBlocks()) {
-            if (!allowed(event.getPlayer(), state.getBlock(), "modify")) { event.setCancelled(true); return; }
+            if (blockUpdatesDisabled(state.getBlock())
+                    || event.getPlayer() != null && !allowed(event.getPlayer(), state.getBlock(), "modify")) {
+                event.setCancelled(true);
+                return;
+            }
         }
     }
 
@@ -489,30 +543,146 @@ public final class PlotProtection implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void fluid(BlockFromToEvent event) {
+        Block source = event.getBlock();
         Block target = event.getToBlock();
-        Plot from = registry.at(event.getBlock().getWorld().getUID(), event.getBlock().getX(), event.getBlock().getY(), event.getBlock().getZ());
+        if (blockUpdatesDisabled(source) || blockUpdatesDisabled(target)) {
+            event.setCancelled(true);
+            return;
+        }
+        Plot from = registry.at(source.getWorld().getUID(), source.getX(), source.getY(), source.getZ());
         Plot to = registry.at(target.getWorld().getUID(), target.getX(), target.getY(), target.getZ());
         if (to != null && (from == null || !from.id().equals(to.id()))) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void piston(BlockPistonExtendEvent event) {
-        for (Block block : event.getBlocks()) {
-            if (crosses(block, block.getRelative(event.getDirection()))) { event.setCancelled(true); return; }
-        }
+        if (pistonBlocked(event.getBlock(), event.getBlocks(), event.getDirection(), event.getDirection()))
+            event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void piston(BlockPistonRetractEvent event) {
-        for (Block block : event.getBlocks()) {
-            if (crosses(block, block.getRelative(event.getDirection()))) { event.setCancelled(true); return; }
+        BlockFace direction = event.getDirection();
+        // Paper reports the movement direction for a pull and the facing direction for an empty retraction.
+        BlockFace head = event.getBlocks().isEmpty() ? direction : direction.getOppositeFace();
+        if (pistonBlocked(event.getBlock(), event.getBlocks(), direction, head)) event.setCancelled(true);
+    }
+
+    private boolean pistonBlocked(Block piston, List<Block> moved, BlockFace direction, BlockFace head) {
+        if (blockUpdatesDisabled(piston) || blockUpdatesDisabled(piston.getRelative(head))) return true;
+        for (Block source : moved) {
+            Block destination = source.getRelative(direction);
+            if (blockUpdatesDisabled(source) || blockUpdatesDisabled(destination) || crosses(source, destination))
+                return true;
         }
+        return false;
     }
 
     private boolean crosses(Block from, Block to) {
         Plot a = registry.at(from.getWorld().getUID(), from.getX(), from.getY(), from.getZ());
         Plot b = registry.at(to.getWorld().getUID(), to.getX(), to.getY(), to.getZ());
         return (a == null) != (b == null) || (a != null && !a.id().equals(b.id()));
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void physics(BlockPhysicsEvent event) {
+        if (blockUpdatesDisabled(event.getBlock()) || blockUpdatesDisabled(event.getSourceBlock()))
+            event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void redstone(BlockRedstoneEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setNewCurrent(event.getOldCurrent());
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void destroy(BlockDestroyEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void receiveGameEvent(BlockReceiveGameEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void dispense(BlockPreDispenseEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void craft(CrafterCraftEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void prime(TNTPrimeEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void note(NotePlayEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void bell(BellRingEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void target(TargetHitEvent event) {
+        if (blockUpdatesDisabled(event.getHitBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void blockGrow(BlockGrowEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void form(BlockFormEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void spread(BlockSpreadEvent event) {
+        if (blockUpdatesDisabled(event.getBlock()) || blockUpdatesDisabled(event.getSource())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void fade(BlockFadeEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void leavesDecay(LeavesDecayEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void moisture(MoistureChangeEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void fluidLevel(FluidLevelChangeEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void absorb(SpongeAbsorbEvent event) {
+        if (blockUpdatesDisabled(event.getBlock())
+                || event.getBlocks().stream().anyMatch(state -> blockUpdatesDisabled(state.getBlock())))
+            event.setCancelled(true);
+    }
+
+    private boolean blockUpdatesDisabled(Block block) {
+        return registry.blockUpdatesDisabled(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
+    }
+
+    private boolean blockUpdatesDisabled(Location location) {
+        return registry.blockUpdatesDisabled(location.getWorld().getUID(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)

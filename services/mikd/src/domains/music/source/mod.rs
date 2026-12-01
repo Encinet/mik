@@ -123,6 +123,7 @@ pub(super) struct Resolution {
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    /// Each channel deduplicates upstream IDs before contributing its tracks.
     pub tracks: Vec<TrackRecord>,
     pub partial: bool,
 }
@@ -282,7 +283,7 @@ impl Source {
                     };
                     total = total.max(reported_total);
                     for track in map_tracks(rows, source, &id) {
-                        if !seen.insert(track.key.clone()) {
+                        if !seen.insert(track.key.id.clone()) {
                             continue;
                         }
                         if tracks.len() == count {
@@ -305,7 +306,7 @@ impl Source {
             )
             .await??;
             let tracks = map_tracks(listing.tracks, source, provider)
-                .filter(|track| seen.insert(track.key.clone()))
+                .filter(|track| seen.insert(track.key.id.clone()))
                 .collect::<Vec<_>>();
             return Ok((
                 tracks,
@@ -484,7 +485,7 @@ impl Source {
                 .await
             {
                 Ok(value) => {
-                    let lyrics = metadata::lyrics(&value);
+                    let lyrics = metadata::lyrics(value);
                     if lyrics != LyricsText::default() {
                         return Ok(lyrics);
                     }
@@ -596,7 +597,7 @@ fn collection_rows(
             partial = true;
             continue;
         };
-        if !seen.insert(track.key.clone()) {
+        if !seen.insert(track.key.id.clone()) {
             continue;
         }
         if tracks.len() == limit {

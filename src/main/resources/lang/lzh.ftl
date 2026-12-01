@@ -868,6 +868,10 @@ plot-member-removed = 工程成員已移。
 plot-menu-access = 同築者與權限
 plot-menu-add-member = 添成員
 plot-menu-atmosphere = 地境
+plot-menu-block-updates-allowed = 方塊更新：許
+plot-menu-block-updates-disabled = 方塊更新：禁
+plot-menu-block-updates-hint = 禁壓力板、紅石、水火之流及草木自長。
+plot-menu-block-updates-inherited = 上級地段已禁方塊更新。
 plot-menu-clear = 晴
 plot-menu-confirm-delete = 確欲除 { $arg0 } 之籍？護界、同築者權限及設置皆去，不可復；建築猶存。
 plot-menu-confirm-subplot-transfer = 以「{ $arg0 }」轉予 { $arg1 }？母段之主仍可治。
@@ -1047,7 +1051,7 @@ vehicle-menu-label =
         [hide-preview] 隱藏 3D 預覽
         [reload-hint] 所有載具須停車、熄火且無人乘坐。草稿保留；外部已變更的模型須重新開啟。
         [pick-hint] 瞄準展示實體後右鍵選取整組；潛行右鍵取消，30 秒後到期。
-        [spawn-hint] 世界座標預設位於前方四格；載具依生成時的水平視角定向。
+        [spawn-hint] 預設生於前四格，行向同生成時平視之向。
         [zoom-in] 放大預覽
         [zoom-out] 縮小預覽
         [frame] 在面前重新擺放
@@ -1077,9 +1081,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] 前進以加速，後退以制動，左右移以轉向，跳躍以拉手制動。手動可轉輪換檔，換手以易自動與手動。
-        [BOAT] 以前後移或滾輪調推進，左右移以轉向，換手以易穩助。
-       *[PLANE] 以前後移調俯仰，左右移以轉向與側傾，滾輪調推力。著地以跳躍制動，換手以易穩助。
+        [ROAD] 前進以加速，後退以制動，左右移以轉向，跳躍以拉手制動。手動可轉輪換檔，換手以易自動與手動。
+        [WATER] 以前後移或滾輪調推進，左右移以轉向，換手以易穩助。
+       *[FLIGHT] 以前後移調俯仰，左右移以轉向與側傾，滾輪調推力。著地以跳躍制動，換手以易穩助。
     }
     閉選單乃可用滾輪與換手捷鍵。潛行則下。
 vehicle-dash-assisted = 穩定輔助
@@ -1127,12 +1131,13 @@ vehicle-group-limit = 匯入至多一百二十八顯示體，組員總數至多�
 vehicle-group-not-found = 未得顯示組；請選組、瞄方塊或物品顯示體，或錄實體 UUID。
 vehicle-group-selected = 已選組：{ $arg0 } 顯示體 · 根 { $arg1 }
 vehicle-hud-boat = { $arg0 } 節 · 推力 { $arg1 }% · 向 { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } 千米／時 · 高 { $arg1 } 米 · 升降 { $arg2 } 米／秒 · 油門 { $arg3 }% · { $arg4 }
 vehicle-hud-status = 燃料 { $arg0 }% · 完好 { $arg1 }% · { $arg2 }
 vehicle-model-center = 重心
 vehicle-model-choice = { $arg0 ->
     [CAR] 車
+    [MOTORCYCLE] 摩托車
     [BOAT] 動力舟
     [PLANE] 定翼機
     [BODY] 車身
@@ -1165,6 +1170,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] 極速（km/h）
     [support-length] 支點行程（米）
     [grip] 附地力
+    [maximum-lean] 入彎傾角上限（°）
     [center-of-mass] 重心
     [inertia] 三軸轉動慣量
     [engine-torque] 最大扭矩
@@ -1195,21 +1201,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] 俯仰
+    [yaw] 偏轉
+    [roll] 側傾
     [size-x] 全寬 X（米）
     [size-y] 全高 Y（米）
     [size-z] 全長 Z（米）
    *[other] { $arg0 }
     }
 vehicle-model-field-range = 值須大於零，且不逾 { $arg0 }
-vehicle-model-front = 車首（+Z）
+vehicle-model-front = 定車首
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] 今 −X 側
-    [back] 今後方（−Z）
-    [positive-x] 今 +X 側
-    [look] 依水平視向（取近九十度）
-   *[other] 以此側為首
+    [left] 以左為首
+    [right] 以右為首
+    [back] 以尾為首
+   *[look] 循所視定首
     }
-vehicle-model-front-hint = 於三維箭頭擇車首。車身不移，座、出口與物理諸點一同換軸。以九十度為節，可復原。
+vehicle-model-front-hint = 青矢所指，車行之向也。面矢而辨左右，擇一面為新首，車體仍居其所。
+vehicle-model-front-look-hint = 面欲行之向，右擊取最近之一面。潛行右擊則罷。
+vehicle-model-driving-direction = ↑ 車行之向
+vehicle-model-rotation = 旋全車
+vehicle-model-rotation-hint = 以藍矢為行向，調車身與諸座。俯仰、轉向、側傾可逐次微調，亦可徑填三角。
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] 俯首 { $arg1 }°
+    [nose-up] 仰首 { $arg1 }°
+    [bank-left] 左傾 { $arg1 }°
+    [bank-right] 右傾 { $arg1 }°
+    [left] 左旋 { $arg1 }°
+   *[right] 右旋 { $arg1 }°
+    }
+vehicle-model-lean-hint = 可設 0 至 { $arg0 }°。入彎隨速內傾，設零則止。
+vehicle-model-nudge = { $arg0 ->
+    [right] 向右 { $arg1 }
+    [left] 向左 { $arg1 }
+    [down] 向下 { $arg1 }
+    [up] 向上 { $arg1 }
+    [back] 向後 { $arg1 }
+   *[forward] 向前 { $arg1 }
+    }
+vehicle-model-fit-seat = 試坐調位
+vehicle-model-fit-new = 增客座而試坐
+vehicle-model-fit-hint = 以行鍵循車首前後左右移座。躍則升，易手則降，轉輪易步。右擊用之，潛行則罷。
+vehicle-model-fit-status = 步 { $arg0 } 格 · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · 右擊用之，潛行則罷
+vehicle-model-fit-blocked = 其地有礙，或逾試坐之界。
+vehicle-model-fit-unavailable = 請先下乘，擇可乘處再試。
+vehicle-model-seats-full = 座數已滿（{ $arg0 }）。
+vehicle-model-seat-name = 座名
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1239,7 +1277,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] 容量以遊戲燃料單位計，耗料以每秒計。
     [boat] 浮力於舟生效，餘類諸值仍存。
     [plane] 翼面積與升力於飛機生效，餘類諸值仍存。
-    [power] 調此載具轉速與扭矩；車之齒輪諸值仍存。
+    [power] 可調此車機速與扭矩。
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1258,7 +1296,8 @@ vehicle-model-add-here = 添承托於足下
 vehicle-model-anchor = 在面前重新擺放
 vehicle-model-animation = 動畫
 vehicle-model-apply = 施行／確認
-vehicle-model-auto = 重算碰撞界
+vehicle-model-auto = 依展示件定形
+vehicle-model-display-hull = 碰界隨展示件而變。添盒則從自定之界。
 vehicle-model-block = 方塊
 vehicle-model-center-here = 置重心於足下
 vehicle-model-center-look = 置重心於所視之面
@@ -1289,8 +1328,8 @@ vehicle-model-panel = 返編輯面板
 vehicle-model-editor-help = { $arg0 ->
    *[overview] 先擇類，再擇物與器；存檔、撤銷皆在下欄。
     [parts] 理方塊、物品與文字。擇部件而改其材、位、轉角與比例。
-    [seats] 擇座而設坐處、離座之處；須留一駕駛座。
-    [colliders] 擇碰撞盒而改其中心、全長寬高；亦可增盒或依模型包圍。
+    [seats] 擇座可試坐、命名、定下車處。可增客座於御者之側或後列。
+    [colliders] 觀各展示件之形，亦可自設碰界。
     [supports] 擇支點而移之，以承車身或測舟之浮力。
     [parameters] 先擇參數之類，再點欄以改值。
     [tools] 調預覽、點選場中之物，或驗草稿。棄改須先確認。
@@ -1331,7 +1370,7 @@ vehicle-model-pick-hint = 先開私覽而視方塊或物品部件，亦可先於
 vehicle-model-place-cancelled = 置物已撤，或逾時、或編輯有變、或手動撤之。
 vehicle-model-place-hint = 瞄準置物限三十秒；視方塊或私覽，以主手右鍵定之，潛行右鍵則撤。
 vehicle-model-position = 位置微調
-vehicle-model-position-hint = 局部座標：+Y 向上，+Z 向車首。按鍵依步長移之；精確輸值定其絕對位置。
+vehicle-model-position-hint = 面車首而辨前後左右，每按移一步。欲定其位，可錄局部 X、Y、Z。
 vehicle-model-preview = 私覽
 vehicle-model-preview-failed = 私覽未成，草稿尚存：{ $arg0 }
 vehicle-model-preview-hint = 預覽已現。欲直接點選模型，請入三維點選。

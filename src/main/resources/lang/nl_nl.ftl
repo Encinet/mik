@@ -961,6 +961,10 @@ plot-member-removed = Projectlid verwijderd.
 plot-menu-access = Leden en rechten
 plot-menu-add-member = Lid toevoegen
 plot-menu-atmosphere = Omgeving
+plot-menu-block-updates-allowed = Blokupdates: toegestaan
+plot-menu-block-updates-disabled = Blokupdates: geblokkeerd
+plot-menu-block-updates-hint = Blokkeert drukplaten, redstone, vloeistofstromen en natuurlijke groei.
+plot-menu-block-updates-inherited = Het bovenliggende perceel blokkeert blokupdates.
 plot-menu-clear = Helder
 plot-menu-confirm-delete = De registratie van { $arg0 } verwijderen? Bescherming, ledenrechten en instellingen worden onherroepelijk verwijderd. Bouwwerken blijven staan.
 plot-menu-confirm-subplot-transfer = { $arg0 } overdragen aan { $arg1 }? De eigenaar van het hoofdperceel houdt toezicht.
@@ -1143,7 +1147,7 @@ vehicle-menu-label =
         [hide-preview] 3D-voorbeeld verbergen
         [reload-hint] Alle voertuigen moeten leeg en uitgeschakeld zijn. Concepten blijven; open gewijzigde modellen opnieuw.
         [pick-hint] Richt op een weergave en rechtsklik. Sluip-rechtsklik annuleert; verloopt na 30 seconden.
-        [spawn-hint] Wereldcoördinaten; standaard vier blokken vooruit. Richting volgens je horizontale blik bij aanmaken.
+        [spawn-hint] De voorgestelde positie is vier blokken voor je. De rijrichting volgt je horizontale kijkrichting bij het plaatsen.
         [zoom-in] Vergroten
         [zoom-out] Verkleinen
         [frame] Opnieuw voor mij plaatsen
@@ -1173,9 +1177,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] Vooruit geeft gas, achteruit remt, links/rechts stuurt en springen bedient de handrem. In handmatige modus schakelt het wiel; handwissel wisselt de modus.
-        [BOAT] Vooruit/achteruit of het wiel past de stuwkracht aan. Links/rechts stuurt. Handwissel schakelt de stabilisatie om.
-       *[PLANE] Vooruit/achteruit regelt de neusstand, links/rechts de bocht en helling, en het wiel de stuwkracht. Springen remt op de grond. Handwissel schakelt de stabilisatie om.
+        [ROAD] Vooruit geeft gas, achteruit remt, links/rechts stuurt en springen bedient de handrem. In handmatige modus schakelt het wiel; handwissel wisselt de modus.
+        [WATER] Vooruit/achteruit of het wiel past de stuwkracht aan. Links/rechts stuurt. Handwissel schakelt de stabilisatie om.
+       *[FLIGHT] Vooruit/achteruit regelt de neusstand, links/rechts de bocht en helling, en het wiel de stuwkracht. Springen remt op de grond. Handwissel schakelt de stabilisatie om.
     }
     Sluit het menu om het wiel en handwissel te gebruiken. Sluip om uit te stappen.
 vehicle-dash-assisted = Stabiliteitshulp
@@ -1226,12 +1230,13 @@ vehicle-group-selected = Geselecteerde groep: { $arg0 ->
        *[other] { $arg0 } weergave-entiteiten
     } · hoofd { $arg1 }
 vehicle-hud-boat = { $arg0 } kn · stuwkracht { $arg1 }% · koers { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h · hoogte { $arg1 } m · stijgsnelheid { $arg2 } m/s · gas { $arg3 }% · { $arg4 }
 vehicle-hud-status = Brandstof { $arg0 }% · conditie { $arg1 }% · { $arg2 }
 vehicle-model-center = Massamiddelpunt
 vehicle-model-choice = { $arg0 ->
     [CAR] Auto
+    [MOTORCYCLE] Motorfiets
     [BOAT] Motorboot
     [PLANE] Vliegtuig
     [BODY] Carrosserie
@@ -1264,6 +1269,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] Topsnelheid (km/h)
     [support-length] Steunweg (m)
     [grip] Grip
+    [maximum-lean] Maximale hellingshoek in bochten (°)
     [center-of-mass] Massamiddelpunt
     [inertia] Traagheidsmomenten X/Y/Z
     [engine-torque] Piekkoppel
@@ -1294,21 +1300,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] Stampen
+    [yaw] Gieren
+    [roll] Rollen
     [size-x] Volledige breedte X (m)
     [size-y] Volledige hoogte Y (m)
     [size-z] Volledige lengte Z (m)
    *[other] { $arg0 }
     }
 vehicle-model-field-range = Toegestaan bereik: 0 < waarde ≤ { $arg0 }
-vehicle-model-front = Voorkant (+Z)
+vehicle-model-front = Voorkant instellen
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] Huidige −X-kant
-    [back] Huidige achterkant (−Z)
-    [positive-x] Huidige +X-kant
-    [look] Mijn horizontale kijkrichting gebruiken (op 90° afgerond)
-   *[other] Deze kant als voorkant instellen
+    [left] Linkerkant als voorkant
+    [right] Rechterkant als voorkant
+    [back] Achterkant als voorkant
+   *[look] Met kijkrichting kiezen
     }
-vehicle-model-front-hint = Kies de pijl in 3D. De carrosserie blijft staan; stoelen, uitstappen en fysicapunten krijgen samen nieuwe assen. Stappen van 90° kun je ongedaan maken.
+vehicle-model-front-hint = De blauwe pijl geeft de rijrichting aan. Links en rechts gelden als je met de pijl meekijkt. Kies de nieuwe voorkant. De carrosserie blijft op haar plaats.
+vehicle-model-front-look-hint = Kijk in de gewenste rijrichting en klik met rechts om de dichtstbijzijnde kant te kiezen. Sluip en klik met rechts om te annuleren.
+vehicle-model-driving-direction = ↑ Rijrichting
+vehicle-model-rotation = Hele voertuig draaien
+vehicle-model-rotation-hint = Lijn de carrosserie en stoelen uit met de blauwe rijrichtingspijl. Verstel de drie draaihoeken in stappen of voer de exacte hoeken in.
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] Neus { $arg1 }° omlaag
+    [nose-up] Neus { $arg1 }° omhoog
+    [bank-left] { $arg1 }° naar links kantelen
+    [bank-right] { $arg1 }° naar rechts kantelen
+    [left] { $arg1 }° naar links draaien
+   *[right] { $arg1 }° naar rechts draaien
+    }
+vehicle-model-lean-hint = Kies 0 tot { $arg0 }°. Het voertuig helt in bochten naar binnen afhankelijk van de snelheid. Met 0° schakel je dit uit.
+vehicle-model-nudge = { $arg0 ->
+    [right] Naar rechts { $arg1 }
+    [left] Naar links { $arg1 }
+    [down] Omlaag { $arg1 }
+    [up] Omhoog { $arg1 }
+    [back] Achteruit { $arg1 }
+   *[forward] Vooruit { $arg1 }
+    }
+vehicle-model-fit-seat = Proefzitten en afstellen
+vehicle-model-fit-new = Passagiersstoel toevoegen en testen
+vehicle-model-fit-hint = Verplaats de stoel met de bewegingstoetsen ten opzichte van de rijrichting. Springen zet de stoel hoger, van hand wisselen zet hem lager. Scrol voor de stapgrootte. Rechtsklik om toe te passen of sluip om te annuleren.
+vehicle-model-fit-status = Stap { $arg0 } · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · Rechtsklik om toe te passen · Sluip om te annuleren
+vehicle-model-fit-blocked = Deze positie is geblokkeerd of ligt buiten het afstelbereik.
+vehicle-model-fit-unavailable = Stap eerst af en probeer het waar je kunt opstappen.
+vehicle-model-seats-full = Het maximumaantal stoelen is bereikt ({ $arg0 }).
+vehicle-model-seat-name = Stoelnaam
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1338,7 +1376,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] Capaciteit gebruikt brandstofeenheden uit het spel; verbruik is per seconde.
     [boat] Drijfvermogen geldt voor boten. Waarden voor andere typen blijven bewaard.
     [plane] Vleugeloppervlak en lift gelden voor vliegtuigen. Andere waarden blijven bewaard.
-    [power] Toerental en koppel voor dit voertuigtype. Transmissiewaarden voor auto’s blijven bewaard.
+    [power] Stel het toerental en koppel van dit voertuig in.
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1357,7 +1395,8 @@ vehicle-model-add-here = Steunpunt bij mijn voeten toevoegen
 vehicle-model-anchor = Opnieuw voor mij plaatsen
 vehicle-model-animation = Animatie
 vehicle-model-apply = Toepassen / bevestigen
-vehicle-model-auto = Botsingsgrenzen opnieuw berekenen
+vehicle-model-auto = Vorm van onderdelen gebruiken
+vehicle-model-display-hull = Botsingen volgen de zichtbare onderdelen. Voeg een vak toe om een eigen vorm te gebruiken.
 vehicle-model-block = Blok
 vehicle-model-center-here = Zwaartepunt bij mijn voeten plaatsen
 vehicle-model-center-look = Zwaartepunt op het gerichte oppervlak plaatsen
@@ -1388,8 +1427,8 @@ vehicle-model-panel = Terug naar bewerkingspaneel
 vehicle-model-editor-help = { $arg0 ->
    *[overview] Kies hieronder een categorie, daarna een object en gereedschap. Opslaan en Ongedaan maken blijven onderaan.
     [parts] Beheer zichtbare blokken, voorwerpen en tekst. Kies een onderdeel om inhoud of transformatie te wijzigen.
-    [seats] Kies een stoel om de zitplaats en uitstapplaats in te stellen. Er moet precies één bestuurdersstoel zijn.
-    [colliders] Kies een botsingsbox om middelpunt en volledige afmetingen te wijzigen. Voeg een box toe of pas deze aan het model aan.
+    [seats] Kies een stoel om proef te zitten, een naam te geven of de uitstapplek in te stellen. Voeg passagiersstoelen toe naast of achter de bestuurder.
+    [colliders] Bekijk de omtrek van de zichtbare onderdelen of voeg eigen botsingsvakken toe.
     [supports] Kies een contactpunt om het te verplaatsen. Deze punten zorgen voor grondsteun of drijfvermogen.
     [parameters] Kies een parametergroep en daarna een veld om de waarde te wijzigen.
     [tools] Pas het voorbeeld aan, kies objecten in de wereld of controleer het concept. Verwerpen vereist bevestiging.
@@ -1430,7 +1469,7 @@ vehicle-model-pick-hint = Open een voorbeeld en kijk naar een blok- of voorwerpo
 vehicle-model-place-cancelled = Plaatsing geannuleerd: verlopen, bewerkingsstatus gewijzigd of handmatig geannuleerd.
 vehicle-model-place-hint = Richtplaatsing is 30 seconden actief. Richt op een wereldblok of je voorbeeld; rechtsklik met de hoofdhand bevestigt, sluipen + rechtsklik annuleert.
 vehicle-model-position = Positie / fijnafstelling
-vehicle-model-position-hint = Lokale coördinaten: +Y is omhoog, +Z is de voorkant. Knoppen verplaatsen per stap; exacte invoer stelt de absolute positie in.
+vehicle-model-position-hint = De richtingen volgen de voorkant van het voertuig. Elke klik verplaatst één stap. Nauwkeurige invoer gebruikt lokale X-, Y- en Z-coördinaten.
 vehicle-model-preview = Privévoorbeeld
 vehicle-model-preview-failed = Voorbeeld niet beschikbaar; je concept blijft behouden: { $arg0 }
 vehicle-model-preview-hint = Voorbeeld getoond. Open 3D-selectie om het model rechtstreeks te selecteren en aan te passen.

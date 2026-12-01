@@ -19,7 +19,8 @@ public final class MenuPopoverAttachment {
     private MenuSurfaceAttachment.Placement placed;
     private Environment environment;
     private Viewport viewport;
-    private record WorldCheck(UiVector3 eye, MenuSurfaceAttachment.Placement placement, double scale, long epoch) { }
+    private record Footprint(UiVector3 eye, MenuSurfaceAttachment.Placement placement, FloatingMenuSize size, double scale) { }
+    private record WorldCheck(Footprint footprint, long epoch) { }
     private WorldCheck worldCheck;
     private double worldScale = 1;
     private boolean blocked;
@@ -79,12 +80,11 @@ public final class MenuPopoverAttachment {
         environment = surroundings;
         sourceId = id; source = next;
         var proposal = anchor.place(next);
-        var check = new WorldCheck(surroundings.eye(), proposal, anchor.readingScale(), worldEpoch);
+        var check = new WorldCheck(new Footprint(surroundings.eye(), proposal, size, anchor.readingScale()), worldEpoch);
         if (!check.equals(worldCheck)) {
             double factor = world.fit(proposal, anchor.readingScale());
             if (Double.isNaN(factor)) {
-                blocked = worldCheck == null || !check.eye().equals(worldCheck.eye())
-                        || !check.placement().equals(worldCheck.placement()) || check.scale() != worldCheck.scale() || blocked;
+                blocked = blocked || worldCheck == null || !check.footprint().equals(worldCheck.footprint());
             } else {
                 blocked = !Double.isFinite(factor) || factor <= 1e-6 || factor > 1;
                 worldScale = blocked ? 1 : factor;

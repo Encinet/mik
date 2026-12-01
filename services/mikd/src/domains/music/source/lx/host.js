@@ -76,16 +76,13 @@
       body: ArrayBuffer.isView(body) || body instanceof ArrayBuffer
         ? { __mikBytesBase64: encode(body, 'base64') } : body,
     };
-    host.request(id, String(url), JSON.stringify(safe)).then(text => {
+    host.request(id, String(url), JSON.stringify(safe)).then(response => {
       if (cancelled) return;
-      const response = JSON.parse(text);
-      if (response.error) { callback(new Error(response.error), null, null); return; }
       if (action) {
         const code = response.body?.code;
         action.response = `HTTP ${response.statusCode}`;
         if (Number.isSafeInteger(code) && Math.abs(code) <= 99999) action.response += `, body.code ${code}`;
       }
-      response.raw = decode(response.raw, 'base64');
       callback(null, response, response.body);
     }, error => { if (!cancelled) callback(error, null, null); });
     return () => { cancelled = true; host.cancelRequest(id); };

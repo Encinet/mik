@@ -12,6 +12,7 @@ class VehicleEditorWorkflowLayoutTest {
         for (var language : Language.values()) try (var h = new VehicleEditorHarness(language)) {
             h.edit(); check(h, language, "overview");
             h.click("front"); check(h, language, "front"); h.click("back");
+            h.click("rotation"); check(h, language, "rotation");
             h.click("section:parameters"); check(h, language, "parameter groups");
             h.click("body"); check(h, language, "body parameters");
             h.click("center-of-mass"); check(h, language, "center of mass");

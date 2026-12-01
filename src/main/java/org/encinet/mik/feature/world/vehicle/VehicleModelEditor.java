@@ -57,6 +57,7 @@ final class VehicleModelEditor {
     private final Map<UUID, Map<VehicleEditorTransform.Mode, Double>> transformSteps = new HashMap<>();
     private final Set<UUID> snapping = new java.util.HashSet<>();
     private final Map<UUID, Placement> placements = new HashMap<>();
+    private final Map<UUID, VehicleSeatFitting> fittings = new HashMap<>();
     private final Map<UUID, Long> placementClicks = new HashMap<>();
     private final FloatingMenuScreen<VehicleEditorView> screen;
     private final FloatingMenuScreen<Creation> creationScreen;
@@ -73,12 +74,12 @@ final class VehicleModelEditor {
         creationScreen = new FloatingMenuScreen<>("vehicle-create", this::renderCreation);
     }
 
-    enum Source { EMPTY, HAND, SELECTION }
+    enum Source { NEW, HAND, SELECTION }
 
     void create(Player player, String id, VehicleDefinition.Kind kind, Source source) throws IOException {
         requireAdmin(player);
         requireNewDraft(player);
-        if (source == Source.EMPTY) begin(player, VehicleModelDraft.create(id, kind));
+        if (source == Source.NEW) begin(player, VehicleModelDraft.create(id, kind));
         else {
             var imported = source == Source.HAND ? module.importGroup(player, id, kind, null) : module.captureDraft(player, id, kind);
             begin(player, VehicleModelDraft.imported(imported.definition()), imported.origin());
@@ -212,8 +213,8 @@ final class VehicleModelEditor {
     }
 
     private VehicleVector sampled(Player player, Location position) {
-        VehicleVector local = VehicleEditorGeometry.local(sourceOrigin(player), position);
-        return snapping.contains(player.getUniqueId()) ? VehicleEditorGeometry.snap(local, steps.getOrDefault(player.getUniqueId(), 0.1)) : local;
+        VehicleVector local = draft(player).rotation().toModel(VehicleEditorGeometry.local(sourceOrigin(player), position));
+        return snapping.contains(player.getUniqueId()) ? VehicleEditorGeometry.snap(local, movementStep(player)) : local;
     }
 
     private VehicleVector sample(Player player, String target) {
@@ -315,7 +316,7 @@ final class VehicleModelEditor {
             reading = VehicleEditorList.content(models, text(player, Message.MENU_SEARCH_EMPTY), anchor,
                     next -> navigate(context, view, new Library(next)));
             if (draft == null) {
-                action(menu, player, "create", Message.VEHICLE_MODEL_CREATE, "primary", actor -> newModel(actor, Source.EMPTY));
+                action(menu, player, "create", Message.VEHICLE_MODEL_CREATE, "primary", actor -> newModel(actor, Source.NEW));
                 action(menu, player, "import", Message.VEHICLE_MODEL_IMPORT, "primary", actor -> newModel(actor, Source.HAND));
             } else {
                 menu.information("saved-draft", Component.text(draft.id() + " · ").append(text(player,
@@ -353,7 +354,8 @@ final class VehicleModelEditor {
                     .append(Component.newline()).append(language.text(player, Message.VEHICLE_MODEL_EDITOR_HELP, NamedTextColor.WHITE, "parameters")))
                     .region("items").primary((_, _) -> navigate(context, view, new Parameters(0)));
             action(menu, player, "spatial", Message.VEHICLE_MODEL_SPATIAL, actor -> startSpatial(actor, Workspace.INSTANCE));
-            action(menu, player, "front", Message.VEHICLE_MODEL_FRONT, _ -> navigate(context, view, Facing.INSTANCE));
+            action(menu, player, "front", Message.VEHICLE_MODEL_FRONT, "precision", _ -> navigate(context, view, Facing.INSTANCE));
+            action(menu, player, "rotation", Message.VEHICLE_MODEL_ROTATION, "precision", _ -> navigate(context, view, Rotation.INSTANCE));
         } else if (state == Utilities.INSTANCE) {
             action(menu, player, "preview", Message.VEHICLE_MODEL_PREVIEW, actor -> preview(actor, draft(actor)));
             menu.control("preview-off", language.text(player, Message.VEHICLE_MENU_LABEL, NamedTextColor.AQUA, "hide-preview")).region("actions")
@@ -372,15 +374,14 @@ final class VehicleModelEditor {
             action(menu, player, "discard", Message.VEHICLE_MODEL_DISCARD, this::discard);
         } else if (state == Facing.INSTANCE) {
             menu.information("summary", text(player, Message.VEHICLE_MODEL_FRONT_HINT)).region("summary");
-            action(menu, player, "spatial", Message.VEHICLE_MODEL_SPATIAL, actor -> startSpatial(actor, Facing.INSTANCE));
-            long revision = draft.revision();
-            for (String direction : List.of("positive-x", "negative-x", "back", "look"))
-                menu.control("front:" + direction, language.text(player, Message.VEHICLE_MODEL_FRONT_CHOICE, NamedTextColor.AQUA, direction))
-                        .region("actions").primary((actor, _) -> run(actor, () -> {
-                            requireCurrent(actor, draft, revision);
-                            if (direction.equals("look")) armLook(actor, VehicleEditorPlacement.Target.FRONT);
-                            else front(actor, switch (direction) { case "forward" -> 0; case "positive-x" -> 3; case "negative-x" -> 1; default -> 2; });
-                        }));
+            for (var side : VehicleEditorFacing.Side.values())
+                action(menu, player, "front:" + side.key(), language.text(player, Message.VEHICLE_MODEL_FRONT_CHOICE, NamedTextColor.AQUA, side.key()),
+                        "items", actor -> front(actor, side.turns));
+            action(menu, player, "front:look", language.text(player, Message.VEHICLE_MODEL_FRONT_CHOICE, NamedTextColor.AQUA, "look"),
+                    "precision", actor -> armLook(actor, VehicleEditorPlacement.Target.FRONT));
+            action(menu, player, "spatial", Message.VEHICLE_MODEL_SPATIAL, "precision", actor -> startSpatial(actor, Facing.INSTANCE));
+        } else if (state == Rotation.INSTANCE) {
+            reading = rotationMenu(menu, player, draft, view, next -> read(context, view, next));
         } else if (state == Center.INSTANCE) {
             reading = centerMenu(menu, player, draft, view, next -> read(context, view, next));
         } else if (state == Kinds.INSTANCE) {
@@ -485,19 +486,20 @@ final class VehicleModelEditor {
                                 navigate(context, view, new Inspector(new ComponentRef(Section.named(section), target)));
                             })));
                 }
-                reading = VehicleEditorList.content(components, text(player, Message.MENU_SEARCH_EMPTY), ((Components) state).anchor(),
+                reading = VehicleEditorList.content(components, text(player, section.equals("colliders") ? Message.VEHICLE_MODEL_DISPLAY_HULL : Message.MENU_SEARCH_EMPTY), ((Components) state).anchor(),
                         next -> navigate(context, view, new Components(Section.named(section), next)));
-                if (!section.equals("parts")) action(menu, player, "add", Message.VEHICLE_MODEL_ADD, actor -> add(actor, section));
                 if (section.equals("seats")) {
+                    fitButton(menu, player, draft, draft.count("seats"), true);
                     action(menu, player, "driver-here", Message.VEHICLE_MODEL_DRIVER_HERE, actor -> mutate(actor, next -> next.seat("add", -1, here(actor), true)));
                     action(menu, player, "passenger-here", Message.VEHICLE_MODEL_PASSENGER_HERE, actor -> mutate(actor, next -> next.seat("add", -1, here(actor), false)));
                 }
+                if (!section.equals("parts")) action(menu, player, "add", Message.VEHICLE_MODEL_ADD, actor -> add(actor, section));
                 if (section.equals("supports")) action(menu, player, "add-here", Message.VEHICLE_MODEL_ADD_HERE, actor -> mutate(actor, next -> next.support("add", -1, here(actor))));
                 if (section.equals("parts")) {
                     action(menu, player, "add-block", Message.VEHICLE_MODEL_BLOCK, actor -> payloadForm(actor, -1, VehicleDefinition.PartKind.BLOCK));
                     action(menu, player, "add-item", Message.VEHICLE_MODEL_ITEM, actor -> mutate(actor, next -> next.addParts(List.of(VehicleModelDraft.part(VehicleDefinition.PartKind.ITEM, itemPayload(actor))))));
                     action(menu, player, "add-text", Message.VEHICLE_MODEL_TEXT, actor -> payloadForm(actor, -1, VehicleDefinition.PartKind.TEXT));
-                    action(menu, player, "selected", Message.VEHICLE_MODEL_SELECTED, actor -> mutate(actor, next -> next.addParts(module.selectedParts(actor, sourceOrigin(actor)))));
+                    action(menu, player, "selected", Message.VEHICLE_MODEL_SELECTED, actor -> mutate(actor, next -> next.addWorldParts(module.selectedParts(actor, sourceOrigin(actor)))));
                     action(menu, player, "group", Message.VEHICLE_MODEL_GROUP, actor -> mutate(actor, next -> next.addParts(module.groupParts(actor, null, sourceOrigin(actor)))));
                 }
                 if (section.equals("colliders")) {
@@ -533,6 +535,7 @@ final class VehicleModelEditor {
     }
 
     private Component sectionCount(Player player, VehicleModelDraft draft, Section section) {
+        if (section == Section.COLLIDERS && draft.count(section.key()) == 0) return text(player, Message.VEHICLE_MODEL_COLLIDERS);
         return language.text(player, Message.VEHICLE_MODEL_SECTION_COUNT, NamedTextColor.AQUA, section.key(), draft.count(section.key()));
     }
 
@@ -541,6 +544,7 @@ final class VehicleModelEditor {
             case Workspace _ -> Message.VEHICLE_MODEL_OVERVIEW;
             case Utilities _ -> Message.VEHICLE_MODEL_TOOLS;
             case Facing _ -> Message.VEHICLE_MODEL_FRONT;
+            case Rotation _ -> Message.VEHICLE_MODEL_ROTATION;
             case Center _ -> Message.VEHICLE_MODEL_CENTER;
             case Components list -> sectionMessage(list.section().key());
             case Parameters _, Settings _, Kinds _ -> Message.VEHICLE_MODEL_PARAMETERS;
@@ -552,15 +556,18 @@ final class VehicleModelEditor {
     private double spatialStep(Player player, VehicleEditorRoute route) {
         if (route instanceof Transform transform) return transformSteps
                 .getOrDefault(player.getUniqueId(), Map.of()).getOrDefault(transform.mode(), VehicleEditorTransform.defaultStep(transform.mode()));
-        return steps.getOrDefault(player.getUniqueId(), 0.1);
+        return movementStep(player);
     }
+
+    private double movementStep(Player player) { return steps.getOrDefault(player.getUniqueId(), VehicleEditorMovement.DEFAULT_STEP); }
 
     private void updateScene(Player player, VehicleModelDraft draft) {
         VehicleEditorRoute route = spatial.getOrDefault(player.getUniqueId(),
                 screen.state(player).map(VehicleEditorView::route).orElse(Workspace.INSTANCE));
         previews.scene(player, spatial.containsKey(player.getUniqueId())
                 ? VehicleEditorScene.stage(draft, route, spatialStep(player, route), stages.get(player.getUniqueId()).scale())
-                : VehicleEditorScene.create(draft, route, false, spatialStep(player, route)));
+                : VehicleEditorScene.create(draft, route, false, spatialStep(player, route)),
+                route instanceof Components list && list.section() == Section.COLLIDERS && draft.count("colliders") == 0);
     }
 
     private void startSpatial(Player player, VehicleEditorRoute route) {
@@ -614,8 +621,7 @@ final class VehicleModelEditor {
                         double step = spatialStep(player, route);
                         if (route instanceof Transform transform) VehicleEditorTransform.adjust(draft, transform.mode(), transform.index(), adjust.axis(), adjust.direction(), step);
                         else {
-                            VehicleVector offset = new VehicleVector(adjust.axis() == 0 ? step * adjust.direction() : 0,
-                                    adjust.axis() == 1 ? step * adjust.direction() : 0, adjust.axis() == 2 ? step * adjust.direction() : 0);
+                            VehicleVector offset = draft.rotation().toModel(VehicleEditorMovement.forAxis(adjust.axis(), adjust.direction()).offset(step));
                             if (route == Center.INSTANCE) draft.set("center-of-mass", VehicleEditorGeometry.coordinates(draft.vectorField("center-of-mass").add(offset)));
                             else if (route instanceof ObjectView object) draft.position(object.section(), object.index(), object.exit(),
                                     draft.position(object.section(), object.index(), object.exit()).add(offset));
@@ -637,6 +643,15 @@ final class VehicleModelEditor {
     }
 
     boolean scroll(Player player, int direction) {
+        var fitting = fittings.get(player.getUniqueId());
+        if (fitting != null && !hasForeground(player)) {
+            if (canAdjustSeat(player, fitting)) {
+                steps.put(player.getUniqueId(), VehicleEditorMovement.nextStep(movementStep(player), direction));
+                previews.touch(player.getUniqueId());
+                fittingStatus(player, fitting);
+            }
+            return true;
+        }
         var route = spatial.get(player.getUniqueId());
         if (route == null || hasForeground(player) || !(route instanceof ObjectView || route == Center.INSTANCE)) return false;
         run(player, () -> {
@@ -646,8 +661,7 @@ final class VehicleModelEditor {
                 next = VehicleEditorTransform.nextStep(transform.mode(), current, direction);
                 transformSteps.computeIfAbsent(player.getUniqueId(), _ -> new java.util.EnumMap<>(VehicleEditorTransform.Mode.class)).put(transform.mode(), next);
             } else {
-                var choices = List.of(0.1, 0.25, 1.0);
-                next = choices.get(Math.floorMod(choices.indexOf(current) + (direction < 0 ? -1 : 1), choices.size()));
+                next = VehicleEditorMovement.nextStep(current, direction);
                 steps.put(player.getUniqueId(), next);
             }
             updateScene(player, draft(player));
@@ -683,8 +697,15 @@ final class VehicleModelEditor {
 
     private void read(FloatingMenuContext<VehicleEditorView> context, VehicleEditorView source, VehicleEditorView next) {
         if (!closed && context.player().hasPermission("mik.vehicle.admin")
-                && screen.isCurrent(context.player(), source))
+                && screen.isCurrent(context.player(), source)) {
             context.setState(next);
+            if (next.route() != source.route() && (next.route() == Facing.INSTANCE || next.route() == Rotation.INSTANCE)) {
+                Player player = context.player();
+                var draft = draft(player);
+                if (previews.get(player.getUniqueId()) == null) stages.put(player.getUniqueId(), VehicleEditorStage.fit(draft, player.getLocation()));
+                try { preview(player, draft, false); } catch (RuntimeException failure) { previewError(player, failure); }
+            }
+        }
     }
 
     static MenuScene.Builder createMenu(Component title, VehicleEditorRoute route) {
@@ -703,9 +724,156 @@ final class VehicleModelEditor {
         menu.information("missing", text(player, Message.VEHICLE_MODEL_SELECTION_UNAVAILABLE)).region("summary");
     }
 
+    private UiNode rotationMenu(MenuScene.Builder menu, Player player, VehicleModelDraft draft, VehicleEditorView view, Consumer<VehicleEditorView> read) {
+        var angles = draft.rotation();
+        var hint = text(player, Message.VEHICLE_MODEL_ROTATION_HINT);
+        menu.information("summary", hint).region("summary");
+        var mode = VehicleEditorTransform.Mode.ROTATE;
+        var preferences = transformSteps.computeIfAbsent(player.getUniqueId(), _ -> new java.util.EnumMap<>(VehicleEditorTransform.Mode.class));
+        double step = preferences.getOrDefault(mode, VehicleEditorTransform.defaultStep(mode));
+        var controls = new ArrayList<UiElement>();
+        var readings = new ArrayList<Component>();
+        var fields = new ArrayList<MenuInputForm.Field>();
+        long revision = draft.revision();
+        for (int axis : List.of(1, 0, 2)) {
+            String key = List.of("pitch", "yaw", "roll").get(axis);
+            double value = List.of(angles.pitch(), angles.yaw(), angles.roll()).get(axis);
+            fields.add(MenuInputForm.Field.text(key, fieldLabel(player, key), Double.toString(value), 32));
+            readings.add(language.text(player, Message.VEHICLE_MODEL_AXIS_VALUE, NamedTextColor.WHITE,
+                    language.t(player, Message.VEHICLE_MODEL_FIELD, key), value).append(Component.text("°")));
+            for (int sign : List.of(-1, 1)) {
+                String direction = switch (axis) {
+                    case 0 -> sign < 0 ? "nose-down" : "nose-up";
+                    case 1 -> sign < 0 ? "left" : "right";
+                    default -> sign < 0 ? "bank-left" : "bank-right";
+                };
+                Component label = language.text(player, Message.VEHICLE_MODEL_ROTATION_TURN, NamedTextColor.AQUA, direction, step);
+                controls.add(Ui.button(label).key("turn:" + direction).singleLine().primary((actor, _) -> run(actor, () -> {
+                    requireView(actor, view);
+                    requireCurrent(actor, draft, revision);
+                    draft.rotation(angles.plus(axis, sign * step));
+                    changed(actor);
+                })).build());
+            }
+        }
+        action(menu, player, "step", language.text(player, Message.VEHICLE_MODEL_AXIS_VALUE, NamedTextColor.AQUA,
+                language.t(player, Message.VEHICLE_MODEL_TRANSFORM_STEP), step).append(Component.text("°")), "precision", actor -> {
+            preferences.put(mode, VehicleEditorTransform.nextStep(mode, step));
+            redraw(actor);
+        });
+        action(menu, player, "manual", Message.VEHICLE_MODEL_EXACT_INPUT, "precision", actor ->
+                editForm(actor, draft, text(actor, Message.VEHICLE_MODEL_ROTATION), hint, fields, values -> next ->
+                        next.rotation(new VehicleModelRotation(Double.parseDouble(values.text("pitch")), Double.parseDouble(values.text("yaw")),
+                                Double.parseDouble(values.text("roll"))))));
+        return VehicleEditorComposition.axes(controls, readings, view, read);
+    }
+
+    private void fitButton(MenuScene.Builder menu, Player player, VehicleModelDraft draft, int index, boolean adding) {
+        var button = action(menu, player, adding ? "fit-new" : "fit-seat",
+                adding ? Message.VEHICLE_MODEL_FIT_NEW : Message.VEHICLE_MODEL_FIT_SEAT,
+                adding ? "precision" : "object-tools", actor -> startFitting(actor, draft, index)).keepAccessible();
+        if (player.isInsideVehicle()) button.disabled(text(player, Message.VEHICLE_MODEL_FIT_UNAVAILABLE));
+        else if (adding && index >= VehicleDefinition.MAX_SEATS) button.disabled(language.text(player, Message.VEHICLE_MODEL_SEATS_FULL, NamedTextColor.YELLOW, VehicleDefinition.MAX_SEATS));
+    }
+
+    private void startFitting(Player player, VehicleModelDraft draft, int index) {
+        UUID id = player.getUniqueId();
+        if (player.isInsideVehicle() || fittings.containsKey(id))
+            throw new IllegalArgumentException(language.t(player, Message.VEHICLE_MODEL_FIT_UNAVAILABLE));
+        int count = draft.count("seats");
+        VehicleVector position = VehicleVector.ZERO;
+        if (index < count) position = draft.position("seats", index, false);
+        else {
+            if (count >= VehicleDefinition.MAX_SEATS) throw new IllegalArgumentException(language.t(player, Message.VEHICLE_MODEL_SEATS_FULL, VehicleDefinition.MAX_SEATS));
+            for (int seat = 0; seat < count; seat++) if (Boolean.parseBoolean(draft.field("seats." + seat + ".driver"))) {
+                position = draft.position("seats", seat, false);
+                break;
+            }
+        }
+        Location feet = player.getLocation();
+        var host = previews.seat(player, feet);
+        var fitting = new VehicleSeatFitting(draft, index, host, feet, position);
+        fittings.put(id, fitting);
+        try {
+            previews.show(player, draft, fitting.origin, 1);
+            previews.scene(player, new VehicleEditorScene(List.of(), List.of()), false);
+            player.showEntity(plugin, host);
+            if (!host.addPassenger(player)) throw new IllegalArgumentException(language.t(player, Message.VEHICLE_MODEL_FIT_UNAVAILABLE));
+            module.refreshGizmos();
+        } catch (RuntimeException failure) {
+            clearPreview(id);
+            try { preview(player, draft, false); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+        FloatingMenus.current(player).ifPresent(handle -> handle.close());
+        placementClicks.put(id, ticks + 6);
+        var seat = fitting.adding ? text(player, Message.VEHICLE_MODEL_FIT_NEW) : componentIdentity(player, draft, "seats", index);
+        player.sendMessage(seat.append(Component.newline()).append(text(player, Message.VEHICLE_MODEL_FIT_HINT)));
+        fittingStatus(player, fitting);
+    }
+
+    boolean ownsFittingMount(Entity rider, Entity mount) {
+        var fitting = fittings.get(rider.getUniqueId());
+        return fitting != null && fitting.host.equals(mount) && rider instanceof Player player && player.hasPermission("mik.vehicle.admin");
+    }
+
+    private boolean canAdjustSeat(Player player, VehicleSeatFitting fitting) {
+        return !closed && player.isOnline() && !player.isDead() && player.hasPermission("mik.vehicle.admin")
+                && fitting.current(drafts.get(player.getUniqueId())) && fitting.host.isValid() && fitting.host.equals(player.getVehicle());
+    }
+
+    boolean lowerSeat(Player player) {
+        var fitting = fittings.get(player.getUniqueId());
+        if (fitting == null || hasForeground(player)) return false;
+        if (canAdjustSeat(player, fitting)) moveSeat(player, fitting, VehicleEditorMovement.DOWN.offset(movementStep(player)));
+        return true;
+    }
+
+    private void moveSeat(Player player, VehicleSeatFitting fitting, VehicleVector offset) {
+        if (fitting.move(offset)) {
+            previews.touch(player.getUniqueId());
+            fittingStatus(player, fitting);
+        } else player.sendActionBar(text(player, Message.VEHICLE_MODEL_FIT_BLOCKED));
+    }
+
+    private void fittingStatus(Player player, VehicleSeatFitting fitting) {
+        var p = fitting.draft.rotation().toBody(fitting.position());
+        player.sendActionBar(language.text(player, Message.VEHICLE_MODEL_FIT_STATUS, NamedTextColor.AQUA,
+                movementStep(player), p.coordinateX(), p.coordinateY(), p.coordinateZ()));
+    }
+
+    private void tickFitting(Player player, VehicleSeatFitting fitting) {
+        if (hasForeground(player) || !fitting.current(drafts.get(player.getUniqueId())) || player.isDead()) {
+            clearPreview(player.getUniqueId());
+        } else if (!canAdjustSeat(player, fitting)) {
+            var route = fitting.adding ? new Components(Section.SEATS, fitting.index)
+                    : new Position(new ComponentRef(Section.SEATS, fitting.index), false);
+            finishFitting(player, route);
+        } else {
+            VehicleVector movement = fitting.movement(player.getCurrentInput(), ticks);
+            if (!movement.equals(VehicleVector.ZERO)) moveSeat(player, fitting, movement.multiply(movementStep(player)));
+            else if (ticks % 20 == 0) fittingStatus(player, fitting);
+        }
+    }
+
+    private void finishFitting(Player player, VehicleEditorRoute route) {
+        clearPreview(player.getUniqueId());
+        var draft = draft(player);
+        stages.put(player.getUniqueId(), VehicleEditorStage.fit(draft, player.getLocation()));
+        openPanel(player, route);
+        try { preview(player, draft, false); } catch (RuntimeException failure) { previewError(player, failure); }
+    }
+
     private void componentMenu(MenuScene.Builder menu, Player player, VehicleModelDraft draft, String section, int index) {
         long revision = draft.revision();
         var target = new ComponentRef(Section.named(section), index);
+        if (target.section() == Section.SEATS) {
+            fitButton(menu, player, draft, index, false);
+            action(menu, player, "seat-name", Message.VEHICLE_MODEL_SEAT_NAME, "items", actor ->
+                    editForm(actor, draft, text(actor, Message.VEHICLE_MODEL_SEAT_NAME), componentIdentity(actor, draft, section, index),
+                            List.of(MenuInputForm.Field.text("name", text(actor, Message.VEHICLE_MODEL_SEAT_NAME), draft.seatName(index), 32)),
+                            values -> next -> next.seatName(index, values.text("name"))));
+        }
         menu.control("value:position", text(player, Message.VEHICLE_MODEL_POSITION)
                 .append(Component.text(" · " + VehicleEditorGeometry.display(draft.position(section, index, false)))))
                 .region("items").primary((actor, _) -> run(actor, () -> {
@@ -843,23 +1011,8 @@ final class VehicleModelEditor {
                 .append(text(player, exit ? Message.VEHICLE_MODEL_EXIT : Message.VEHICLE_MODEL_POSITION))
                 .append(Component.text(" · " + VehicleEditorGeometry.display(position)))
                 .append(Component.newline()).append(text(player, Message.VEHICLE_MODEL_POSITION_HINT))).region("summary");
-        double step = steps.getOrDefault(player.getUniqueId(), 0.1);
+        if (state.target().section() == Section.SEATS && !exit) fitButton(menu, player, draft, state.index(), false);
         long revision = draft.revision();
-        var axes = new ArrayList<UiElement>();
-        for (int axis = 0; axis < 3; axis++) for (int direction : List.of(-1, 1)) {
-            VehicleVector offset = switch (axis) {
-                case 0 -> new VehicleVector(direction * step, 0, 0);
-                case 1 -> new VehicleVector(0, direction * step, 0);
-                default -> new VehicleVector(0, 0, direction * step);
-            };
-            String label = List.of("X", "Y", "Z").get(axis) + (direction < 0 ? " − " : " + ") + step;
-            axes.add(Ui.button(Component.text(label)).key("nudge:" + axis + ":" + direction).singleLine()
-                    .primary((actor, _) -> run(actor, () -> {
-                        requireCurrent(actor, draft, revision);
-                        draft.position(state.section(), state.index(), exit, position.add(offset));
-                        changed(actor);
-                    })).build());
-        }
         action(menu, player, "here", Message.VEHICLE_MODEL_HERE, actor -> {
             requireCurrent(actor, draft, revision);
             draft.position(state.section(), state.index(), exit, here(actor));
@@ -870,12 +1023,6 @@ final class VehicleModelEditor {
             armLook(actor, new VehicleEditorPlacement.Position(state));
         });
         action(menu, player, "snap", snapping.contains(player.getUniqueId()) ? Message.VEHICLE_MODEL_SNAP_ON : Message.VEHICLE_MODEL_SNAP_OFF, this::snap);
-        menu.control("step", text(player, Message.VEHICLE_MODEL_STEP).append(Component.text(" · " + step)))
-                .region("precision").primary((actor, _) -> run(actor, () -> {
-                    requireCurrent(actor, draft, revision);
-                    steps.put(actor.getUniqueId(), step == 0.1 ? 0.25 : step == 0.25 ? 1.0 : 0.1);
-                    redraw(actor);
-                }));
         action(menu, player, "manual", Message.VEHICLE_MODEL_MANUAL, "precision", actor -> {
             requireCurrent(actor, draft, revision);
             editForm(actor, draft, text(actor, Message.VEHICLE_MODEL_POSITION), text(actor, Message.VEHICLE_MODEL_POSITION_HINT),
@@ -888,7 +1035,7 @@ final class VehicleModelEditor {
                             VehicleEditorForms.vector(language, actor, VehicleVector.ZERO, ""), values -> next -> next.position(state.section(), state.index(), exit,
                                     position.add(VehicleEditorForms.vector(values, ""))));
                 }));
-        return VehicleEditorComposition.axes(axes, axisReadings(player, position), view, read);
+        return movementControls(menu, player, draft, position, view, read, next -> draft.position(state.section(), state.index(), exit, next));
     }
 
     private List<Component> axisReadings(Player player, VehicleVector value) {
@@ -915,11 +1062,20 @@ final class VehicleModelEditor {
         placements.put(player.getUniqueId(), new Placement(new VehicleEditorPlacement(draft, draft.revision(), action,
                 ticks + 6, System.nanoTime() + 30_000_000_000L), screen.state(player).orElseGet(() -> VehicleEditorView.open(Workspace.INSTANCE))));
         FloatingMenus.current(player).ifPresent(handle -> handle.close());
-        result(player, language.t(player, Message.VEHICLE_MODEL_PLACE_HINT));
+        result(player, language.t(player, action == VehicleEditorPlacement.Target.FRONT ? Message.VEHICLE_MODEL_FRONT_LOOK_HINT : Message.VEHICLE_MODEL_PLACE_HINT));
     }
 
     boolean place(Player player) {
         if (placementClicks.getOrDefault(player.getUniqueId(), -1L) >= ticks) return true;
+        var fitting = fittings.get(player.getUniqueId());
+        if (fitting != null && !hasForeground(player)) {
+            if (canAdjustSeat(player, fitting)) run(player, () -> {
+                fitting.apply();
+                finishFitting(player, new Position(new ComponentRef(Section.SEATS, fitting.index), false));
+            });
+            placementClicks.put(player.getUniqueId(), ticks + 1);
+            return true;
+        }
         Placement placement = placements.get(player.getUniqueId());
         if (placement == null) return spatialClick(player);
         VehicleEditorPlacement operation = placement.operation();
@@ -979,17 +1135,19 @@ final class VehicleModelEditor {
 
     private Component componentLabel(Player player, VehicleModelDraft draft, String section, int index) {
         Component label = componentIdentity(player, draft, section, index);
+        if (section.equals("seats")) return label;
         label = label.append(Component.text(" · " + VehicleEditorGeometry.display(draft.position(section, index, false))));
-        if (section.equals("seats")) label = label.append(Component.newline()).append(text(player, Message.VEHICLE_MODEL_EXIT))
-                .append(Component.text(" · " + VehicleEditorGeometry.display(draft.position(section, index, true))));
         if (section.equals("colliders")) label = label.append(Component.newline()).append(text(player, Message.VEHICLE_MODEL_SIZE))
                 .append(Component.text(" · " + VehicleEditorGeometry.display(draft.collider(index).halfSize().multiply(2))));
         return label;
     }
 
     private Component componentIdentity(Player player, VehicleModelDraft draft, String section, int index) {
-        String kind = section.equals("seats") ? Boolean.parseBoolean(draft.field("seats." + index + ".driver")) ? "driver" : "passenger" : section;
-        Component label = language.text(player, Message.VEHICLE_MODEL_MARKER, NamedTextColor.AQUA, kind, index);
+        if (section.equals("seats")) {
+            var seat = VehicleEditorScene.seatMarker(draft, index);
+            return language.text(player, seat.label(), VehicleEditorPreview.color(seat.ink()), seat.arguments().toArray());
+        }
+        Component label = language.text(player, Message.VEHICLE_MODEL_MARKER, NamedTextColor.AQUA, section, index);
         if (section.equals("parts")) {
             var part = draft.parts().get(index);
             label = label.append(Component.text(" · ")).append(text(player, switch (part.kind()) {
@@ -1005,7 +1163,9 @@ final class VehicleModelEditor {
         boolean vector = VehicleModelDraft.VECTORS.contains(field);
         List<MenuInputForm.Field> fields = vector ? VehicleEditorForms.vector(language, player, draft.vectorField(field), "")
                 : List.of(MenuInputForm.Field.text("value", fieldLabel(player, field), VehicleEditorParameters.display(draft, field), 256));
-        Component description = VehicleModelDraft.SCALARS.contains(field)
+        Component description = field.equals("maximum-lean")
+                ? language.text(player, Message.VEHICLE_MODEL_LEAN_HINT, NamedTextColor.AQUA, VehicleDefinition.SCALAR_LIMITS.get(field))
+                : VehicleModelDraft.SCALARS.contains(field)
                 ? language.text(player, Message.VEHICLE_MODEL_FIELD_RANGE, NamedTextColor.AQUA,
                         VehicleDefinition.SCALAR_LIMITS.get(field) * (field.equals("maximum-speed") ? 3.6 : 1))
                 : field.equals("inertia") ? language.text(player, Message.VEHICLE_MODEL_FIELD_RANGE, NamedTextColor.AQUA, VehicleDefinition.INERTIA_LIMIT)
@@ -1037,28 +1197,35 @@ final class VehicleModelEditor {
         VehicleVector position = draft.vectorField("center-of-mass");
         menu.information("summary", text(player, Message.VEHICLE_MODEL_CENTER).append(Component.text(" · " + VehicleEditorGeometry.display(position))))
                 .region("summary");
-        double step = spatialStep(player, Center.INSTANCE);
         long revision = draft.revision();
-        var axes = new ArrayList<UiElement>();
-        for (int axis = 0; axis < 3; axis++) for (int direction : new int[]{-1, 1}) {
-            VehicleVector offset = new VehicleVector(axis == 0 ? direction * step : 0, axis == 1 ? direction * step : 0, axis == 2 ? direction * step : 0);
-            axes.add(Ui.button(Component.text("XYZ".charAt(axis) + (direction < 0 ? " − " : " + ") + step)).key("nudge:" + axis + ":" + direction).singleLine()
-                    .primary((actor, _) -> run(actor, () -> {
-                        requireCurrent(actor, draft, revision);
-                        draft.set("center-of-mass", VehicleEditorGeometry.coordinates(position.add(offset)));
-                        changed(actor);
-                    })).build());
-        }
         action(menu, player, "spatial", Message.VEHICLE_MODEL_SPATIAL, actor -> { requireCurrent(actor, draft, revision); startSpatial(actor, Center.INSTANCE); });
         action(menu, player, "manual", Message.VEHICLE_MODEL_MANUAL, "precision", actor -> { requireCurrent(actor, draft, revision); parameterForm(actor, draft, "center-of-mass"); });
         action(menu, player, "here", Message.VEHICLE_MODEL_CENTER_HERE, actor -> mutate(actor, next -> next.set("center-of-mass", VehicleEditorGeometry.coordinates(here(actor)))));
         action(menu, player, "look", Message.VEHICLE_MODEL_CENTER_LOOK, actor -> armLook(actor, VehicleEditorPlacement.Target.CENTER));
-        menu.control("step", text(player, Message.VEHICLE_MODEL_STEP).append(Component.text(" · " + step))).region("precision").primary((actor, _) -> run(actor, () -> {
-            requireCurrent(actor, draft, revision);
-            steps.put(actor.getUniqueId(), step == 0.1 ? 0.25 : step == 0.25 ? 1.0 : 0.1);
+        return movementControls(menu, player, draft, position, view, read, next -> draft.set("center-of-mass", VehicleEditorGeometry.coordinates(next)));
+    }
+
+    private UiNode movementControls(MenuScene.Builder menu, Player player, VehicleModelDraft draft, VehicleVector position,
+                                    VehicleEditorView view, Consumer<VehicleEditorView> read, Consumer<VehicleVector> set) {
+        double step = movementStep(player);
+        long revision = draft.revision();
+        var axes = new ArrayList<UiElement>();
+        for (var movement : VehicleEditorMovement.values()) {
+            Component label = language.text(player, Message.VEHICLE_MODEL_NUDGE, NamedTextColor.AQUA, movement.key(), step);
+            axes.add(Ui.button(label).key("nudge:" + movement.axis + ":" + movement.sign).singleLine()
+                    .primary((actor, _) -> run(actor, () -> {
+                        requireView(actor, view);
+                        requireCurrent(actor, draft, revision);
+                        set.accept(position.add(draft.rotation().toModel(movement.offset(step))));
+                        changed(actor);
+                    })).build());
+        }
+        action(menu, player, "step", language.text(player, Message.VEHICLE_MODEL_AXIS_VALUE, NamedTextColor.AQUA,
+                language.t(player, Message.VEHICLE_MODEL_STEP), step), "precision", actor -> {
+            steps.put(actor.getUniqueId(), VehicleEditorMovement.nextStep(step, 1));
             redraw(actor);
-        }));
-        return VehicleEditorComposition.axes(axes, axisReadings(player, position), view, read);
+        });
+        return VehicleEditorComposition.axes(axes, axisReadings(player, draft.rotation().toBody(position)), view, read);
     }
 
     private void promptId(Player player, Component title, Consumer<Player> source, ModelIdAction action) {
@@ -1098,7 +1265,7 @@ final class VehicleModelEditor {
         var creation = context.state();
         var source = creation.source();
         Component title = switch (source) {
-            case EMPTY -> text(player, Message.VEHICLE_MODEL_CREATE);
+            case NEW -> text(player, Message.VEHICLE_MODEL_CREATE);
             case HAND -> text(player, Message.VEHICLE_MODEL_IMPORT);
             case SELECTION -> menuLabel(player, "capture");
         };
@@ -1132,6 +1299,9 @@ final class VehicleModelEditor {
         var origin = player.getLocation();
         var forward = new VehicleVector(0, 0, 4).rotate(VehicleModel.orientation(origin.getYaw()));
         var initial = new VehicleVector(origin.getX(), origin.getY() + 1, origin.getZ()).add(forward);
+        if (definition.kind().drive == VehicleDefinition.Drive.ROAD)
+            initial = new VehicleWorld(player.getWorld(), List.of()).groundPlacement(
+                    new VehicleBody(definition, initial, VehicleModel.orientation(origin.getYaw())), origin.getY());
         var builder = MenuInputForm.builder(text(player, Message.VEHICLE_MODEL_SPAWN))
                 .description(language.text(player, Message.VEHICLE_MENU_LABEL, NamedTextColor.AQUA, "spawn-hint"))
                 .cancel(text(player, Message.CLOSE)).validate((actor, values) -> {
@@ -1252,18 +1422,28 @@ final class VehicleModelEditor {
         }
         if (placements.containsKey(player.getUniqueId())) {
             try {
-                Aim aim = aim(player);
-                if (aim != null && (placements.get(player.getUniqueId()).operation().action() != VehicleEditorPlacement.Target.PICK || aim.display() != null))
-                    VehicleEditorPreview.marker(player, preview.origin(), sample(player, "look").multiply(preview.scale()), VehicleEditorScene.Ink.YELLOW);
+                var action = placements.get(player.getUniqueId()).operation().action();
+                if (action == VehicleEditorPlacement.Target.FRONT) {
+                    int turns = VehicleEditorFacing.nearest(player.getLocation().getYaw() - preview.origin().getYaw());
+                    previews.get(player.getUniqueId()).handles().stream().filter(handle -> turns == 0 ? handle.key().equals("front")
+                            : handle.action() instanceof VehicleEditorScene.Face face && face.turns() == turns).findFirst().ifPresent(handle -> {
+                        player.sendActionBar(language.text(player, handle.label(), NamedTextColor.YELLOW, handle.arguments().toArray()));
+                        VehicleEditorPreview.marker(player, preview.origin(), handle.point().multiply(preview.scale()), VehicleEditorScene.Ink.YELLOW);
+                    });
+                } else {
+                    Aim aim = aim(player);
+                    if (aim != null && (action != VehicleEditorPlacement.Target.PICK || aim.display() != null))
+                        VehicleEditorPreview.marker(player, preview.origin(), draft.rotation().toBody(sample(player, "look")).multiply(preview.scale()), VehicleEditorScene.Ink.YELLOW);
+                }
             } catch (IllegalArgumentException ignored) { }
         }
         Corner corner = corners.get(player.getUniqueId());
         if (corner == null) return;
-        VehicleEditorPreview.marker(player, preview.origin(), corner.point().multiply(preview.scale()), VehicleEditorScene.Ink.ORANGE);
+        VehicleEditorPreview.marker(player, preview.origin(), draft.rotation().toBody(corner.point()).multiply(preview.scale()), VehicleEditorScene.Ink.ORANGE);
         try {
             VehicleVector candidate = sample(player, corner.look() ? "look" : "here");
             for (VehicleVector point : VehicleEditorGeometry.outline(VehicleEditorGeometry.box(corner.point(), candidate)))
-                VehicleEditorPreview.marker(player, preview.origin(), point.multiply(preview.scale()), VehicleEditorScene.Ink.ORANGE);
+                VehicleEditorPreview.marker(player, preview.origin(), draft.rotation().toBody(point).multiply(preview.scale()), VehicleEditorScene.Ink.ORANGE);
         } catch (IllegalArgumentException ignored) { }
     }
 
@@ -1284,6 +1464,7 @@ final class VehicleModelEditor {
             if (player == null || !player.hasPermission("mik.vehicle.admin") || System.nanoTime() >= preview.expires()
                     || !player.getWorld().equals(preview.origin().getWorld()) || player.getLocation().distanceSquared(preview.origin()) > 1024
                     || preview.displays().stream().anyMatch(display -> !display.isValid())) clearPreview(id);
+            else if (fittings.containsKey(id)) tickFitting(player, fittings.get(id));
             else if (ticks % 10 == 0) {
                 VehicleModelDraft source = drafts.get(id);
                 if (source != null) guides(player, preview, source);
@@ -1295,26 +1476,47 @@ final class VehicleModelEditor {
     void unload(org.bukkit.World world, Integer chunkX, Integer chunkZ) {
         for (UUID id : previews.viewers()) {
             Location origin = previews.get(id).origin();
-            if (origin.getWorld().equals(world) && (chunkX == null || (origin.getBlockX() >> 4) == chunkX && (origin.getBlockZ() >> 4) == chunkZ)) clearPreview(id);
+            var fitting = fittings.get(id);
+            if (origin.getWorld().equals(world) && (chunkX == null || inChunk(origin, chunkX, chunkZ)
+                    || fitting != null && inChunk(fitting.host.getLocation(), chunkX, chunkZ))) clearPreview(id);
         }
     }
+    private static boolean inChunk(Location point, int x, int z) { return (point.getBlockX() >> 4) == x && (point.getBlockZ() >> 4) == z; }
 
     VehicleEditorPreview.Preview preview(Player player) { return previews.get(player.getUniqueId()); }
+    void teleported(Player player, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) {
+        // A normal sneak dismount moves the rider to the ground. The next tick restores the seat panel.
+        if (cause != org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.DISMOUNT || !fittings.containsKey(player.getUniqueId()))
+            clearPreview(player.getUniqueId());
+    }
     boolean isPreview(Entity entity) { return previews.isPreview(entity); }
-    java.util.Set<UUID> previewIds(UUID viewer) { return previews.ids(viewer); }
-    void clearPreview(UUID id) { placements.remove(id); spatial.remove(id); previews.clear(id); }
+    Set<UUID> previewIds(UUID viewer) {
+        var ids = previews.ids(viewer);
+        var fitting = fittings.get(viewer);
+        if (fitting == null) return ids;
+        var all = new java.util.HashSet<>(ids);
+        all.add(fitting.host.getUniqueId());
+        return Set.copyOf(all);
+    }
+    void clearPreview(UUID id) {
+        placements.remove(id);
+        spatial.remove(id);
+        var fitting = fittings.remove(id);
+        if (fitting != null) fitting.host.remove();
+        previews.clear(id);
+    }
     private void clearTools(UUID id) { corners.remove(id); steps.remove(id); transformSteps.remove(id); snapping.remove(id); placements.remove(id); placementClicks.remove(id); spatial.remove(id); }
     void forget(Player player) { clearPreview(player.getUniqueId()); drafts.remove(player.getUniqueId()); draftOrigins.remove(player.getUniqueId()); stages.remove(player.getUniqueId()); clearTools(player.getUniqueId()); sessions.remove(player.getUniqueId()); creationScreen.forget(player); screen.forget(player); }
-    void close() { closed = true; generation++; creationScreen.forgetAll(); screen.forgetAll(); previews.close(); drafts.clear(); draftOrigins.clear(); stages.clear(); sessions.clear(); corners.clear(); steps.clear(); transformSteps.clear(); snapping.clear(); placements.clear(); placementClicks.clear(); spatial.clear(); }
+    void close() { closed = true; generation++; creationScreen.forgetAll(); screen.forgetAll(); for (UUID id : List.copyOf(fittings.keySet())) clearPreview(id); previews.close(); drafts.clear(); draftOrigins.clear(); stages.clear(); sessions.clear(); corners.clear(); steps.clear(); transformSteps.clear(); snapping.clear(); placements.clear(); placementClicks.clear(); spatial.clear(); }
 
     private Location sourceOrigin(Player player) { return VehicleEditorGeometry.oriented(draftOrigins.get(player.getUniqueId()), draft(player).frameTurns()); }
 
     private Location previewOrigin(Player player) {
         var stage = stages.get(player.getUniqueId());
-        Location origin = stage == null ? null : stage.origin();
-        if (origin == null) throw new IllegalArgumentException("Create or edit a model first");
+        if (stage == null) throw new IllegalArgumentException("Create or edit a model first");
+        Location origin = stage.oriented(draft(player));
         VehicleEditorGeometry.local(origin, player.getLocation());
-        return VehicleEditorGeometry.oriented(origin, draft(player).frameTurns());
+        return origin;
     }
 
     private VehicleModelDraft draft(Player player) { VehicleModelDraft draft = drafts.get(player.getUniqueId()); if (draft == null) throw new IllegalArgumentException("Create or edit a model first"); return draft; }

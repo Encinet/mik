@@ -556,6 +556,21 @@ public final class PlotModule implements Listener {
                     .region("settings").primary((viewer, _) -> editNoticeBoard(viewer, plotId));
             menu.navigation("atmosphere", atmosphereLabel(player, plot, registry.atmosphere(plotId)))
                     .region("settings").primary((viewer, _) -> openPlotAtmosphere(viewer, plotId));
+            boolean inherited = registry.inheritsDisabledBlockUpdates(plot);
+            boolean disabled = inherited || plot.blockUpdatesDisabled();
+            var updates = menu.control("block-updates", Component.text(t(player, disabled
+                            ? Message.PLOT_MENU_BLOCK_UPDATES_DISABLED : Message.PLOT_MENU_BLOCK_UPDATES_ALLOWED),
+                            NamedTextColor.YELLOW))
+                    .region("settings").selected(disabled)
+                    .tooltip(Component.text(t(player, Message.PLOT_MENU_BLOCK_UPDATES_HINT), NamedTextColor.WHITE));
+            if (inherited) {
+                updates.disabled(Component.text(t(player, Message.PLOT_MENU_BLOCK_UPDATES_INHERITED)));
+            } else {
+                updates.primary((viewer, handle) -> perform(viewer, () -> persist(viewer, staged -> {
+                    staged.setBlockUpdatesDisabled(plot, viewer.getUniqueId(), RolePermissions.canModerate(viewer), !disabled);
+                    return null;
+                }, _ -> handle.update(settingsDefinition(viewer, registry.byId(plotId), page)))));
+            }
             if (!plot.subPlot() && RolePermissions.canModerate(player)) {
                 menu.control("addon-prison", Component.text(t(player, Message.PLOT_MENU_PRISON_ADDON),
                                 NamedTextColor.YELLOW))

@@ -15,9 +15,9 @@ final class VehicleControls {
         return switch (action) {
             case Toggle toggle -> {
                 if (toggle == Toggle.MODE) {
-                    if (body.definition.kind() == VehicleDefinition.Kind.CAR) body.transmission.toggle();
+                    if (body.definition.kind().hasGearbox()) body.transmission.toggle();
                     else body.assisted = !body.assisted;
-                    yield body.definition.kind() == VehicleDefinition.Kind.CAR ? body.transmission.mode.name() : body.assisted ? "ASSIST" : "MANUAL";
+                    yield body.definition.kind().hasGearbox() ? body.transmission.mode.name() : body.assisted ? "ASSIST" : "MANUAL";
                 }
                 if (!body.engineRunning && (body.fuel <= 0 || body.health <= 0))
                     throw new IllegalArgumentException(body.health <= 0 ? "DISABLED" : "NO_FUEL");
@@ -25,13 +25,13 @@ final class VehicleControls {
                 yield body.engineRunning ? "ENGINE_ON" : "ENGINE_OFF";
             }
             case Mode mode -> {
-                if (body.definition.kind() == VehicleDefinition.Kind.CAR)
+                if (body.definition.kind().hasGearbox())
                     body.transmission.setMode(mode.automatic() ? VehicleTransmission.Mode.AUTOMATIC : VehicleTransmission.Mode.MANUAL);
                 else body.assisted = mode.automatic();
-                yield body.definition.kind() == VehicleDefinition.Kind.CAR ? body.transmission.mode.name() : body.assisted ? "ASSIST" : "MANUAL";
+                yield body.definition.kind().hasGearbox() ? body.transmission.mode.name() : body.assisted ? "ASSIST" : "MANUAL";
             }
             case Select select -> {
-                requireCar(body);
+                requireGearbox(body);
                 var transmission = body.transmission;
                 var selector = select.selector();
                 if ((selector == VehicleTransmission.Selector.P || selector == VehicleTransmission.Selector.R
@@ -41,7 +41,7 @@ final class VehicleControls {
                 yield gearResult(body);
             }
             case Gear gear -> {
-                requireCar(body);
+                requireGearbox(body);
                 var transmission = body.transmission;
                 if (transmission.mode != VehicleTransmission.Mode.MANUAL) throw new IllegalArgumentException("MANUAL_ONLY");
                 if (!blockedDirection(body, gear.value()) && transmission.request(gear.value(), body.localVelocity().coordinateZ(), body.definition.engine()))
@@ -49,17 +49,17 @@ final class VehicleControls {
                             : transmission.targetGear == 0 ? VehicleTransmission.Selector.N : VehicleTransmission.Selector.D;
                 yield gearResult(body);
             }
-            case StepGear step -> { requireCar(body); stepGear(body, step.direction()); yield gearResult(body); }
+            case StepGear step -> { requireGearbox(body); stepGear(body, step.direction()); yield gearResult(body); }
             case Throttle throttle -> {
-                if (body.definition.kind() == VehicleDefinition.Kind.CAR) throw new IllegalArgumentException("Use W/S for car pedals");
+                if (body.definition.kind().hasGearbox()) throw new IllegalArgumentException("Use the movement keys for throttle and brake");
                 adjustThrottle(body, throttle.direction());
                 yield String.format(Locale.ROOT, "%.0f%%", body.throttle * 100);
             }
         };
     }
 
-    private static void requireCar(VehicleBody body) {
-        if (body.definition.kind() != VehicleDefinition.Kind.CAR) throw new IllegalArgumentException("Cars only");
+    private static void requireGearbox(VehicleBody body) {
+        if (!body.definition.kind().hasGearbox()) throw new IllegalArgumentException("Gearbox required");
     }
 
     private static String gearResult(VehicleBody body) {

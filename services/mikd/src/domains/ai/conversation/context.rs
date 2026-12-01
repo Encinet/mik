@@ -2,6 +2,7 @@ use crate::domains::ai::VisibleReply;
 use serde::Serialize;
 use std::{
     collections::VecDeque,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,14 +11,14 @@ const RECENT_TURNS: usize = 2;
 const QUESTION_CHARS: usize = 500;
 const REPLY_CHARS: usize = 2500;
 
-pub(in crate::domains::ai) type RecentExchanges = VecDeque<Exchange>;
+pub(in crate::domains::ai) type RecentExchanges = VecDeque<Arc<Exchange>>;
 
 pub(super) struct History {
     last_reply: Instant,
     recent: RecentExchanges,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub(in crate::domains::ai) struct Exchange {
     question: String,
     #[serde(flatten)]
@@ -50,10 +51,10 @@ impl History {
         if recent.len() == RECENT_TURNS {
             recent.pop_front();
         }
-        recent.push_back(Exchange {
+        recent.push_back(Arc::new(Exchange {
             question: question.chars().take(QUESTION_CHARS).collect(),
             reply: reply.limit(REPLY_CHARS),
-        });
+        }));
         *context = Some(Self {
             last_reply: now,
             recent,

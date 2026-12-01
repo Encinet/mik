@@ -305,6 +305,18 @@ final class PlotEdits {
         setWeather(requirePermission(plot, actor, staff, PlotPermission.MANAGE_SETTINGS), weather);
     }
 
+    void setBlockUpdatesDisabled(Plot plot, UUID actor, boolean staff, boolean disabled) throws SQLException {
+        plot = requirePermission(plot, actor, staff, PlotPermission.MANAGE_SETTINGS);
+        if (registry.inheritsDisabledBlockUpdates(plot))
+            throw new PlotProblem(Message.PLOT_MENU_BLOCK_UPDATES_INHERITED);
+        if (plot.blockUpdatesDisabled() == disabled) return;
+        Map<String, Boolean> flags = new HashMap<>(plot.flags());
+        if (disabled) flags.put(Plot.BLOCK_UPDATES_DISABLED, true);
+        else flags.remove(Plot.BLOCK_UPDATES_DISABLED);
+        registry.put(new Plot(plot.id(), plot.world(), plot.owner(), plot.name(), plot.createdAt(),
+                plot.cells(), plot.members(), flags, plot.parentId()));
+    }
+
     private void delete(Plot plot) throws SQLException {
         registry.remove(current(plot));
     }

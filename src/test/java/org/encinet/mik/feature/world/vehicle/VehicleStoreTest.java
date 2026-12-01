@@ -76,6 +76,41 @@ class VehicleStoreTest {
         assertEquals(List.of(), store.loadInstances());
     }
 
+    @Test void olderBlueprintsStayLevelAndNamedSeatsModelAlignmentAndCorneringLeanRoundTrip() throws IOException {
+        var original = VehicleFixtures.definition(VehicleDefinition.Kind.CAR);
+        var old = VehicleStore.encodeDefinition(original);
+        assertFalse(old.contains("model-rotation"));
+        assertFalse(old.contains("maximum-lean"));
+        assertFalse(old.contains("seats.0.name"));
+        var draft = new VehicleModelDraft(VehicleStore.decodeDefinition(old));
+        assertEquals(VehicleModelRotation.LEVEL, draft.rotation());
+        assertEquals(0, draft.validate().maximumLean());
+        assertEquals("", draft.seatName(0));
+        var rotation = new VehicleModelRotation(11.25, -17.5, 32);
+        draft.rotation(rotation);
+        draft.set("maximum-lean", "27");
+        draft.seatName(0, " 主驾驶 ");
+        var store = new VehicleStore(directory);
+        store.saveDefinition(draft.validate());
+        var saved = store.loadDefinitions().get(original.id());
+        assertEquals(rotation, saved.rotation());
+        assertEquals(27, saved.maximumLean());
+        assertEquals("主驾驶", saved.seats().getFirst().name());
+    }
+
+    @Test void formerWholeModelEnvelopeFollowsPartsWhileExplicitBoxesSurviveReload() {
+        var original = VehicleFixtures.definition(VehicleDefinition.Kind.CAR);
+        var config = VehicleStore.encodeDefinition(original);
+        assertEquals(original.colliders(), VehicleStore.decodeDefinition(config).colliders());
+        config.set("collision-mode", null);
+        assertTrue(VehicleStore.decodeDefinition(config).colliders().isEmpty());
+        config.set("colliders.0.half-size.x", .7);
+        config.set("model-rotation.roll", 11.25);
+        var custom = VehicleStore.decodeDefinition(config);
+        assertEquals(.7, custom.colliders().getFirst().halfSize().coordinateX());
+        assertEquals(new VehicleModelRotation(0, 0, 11.25), custom.rotation());
+    }
+
     @Test void snapshotRetainsAirborneMomentumButDoesNotRestartEngine() throws IOException {
         var definition = VehicleFixtures.definition(VehicleDefinition.Kind.PLANE);
         var body = new VehicleBody(definition, new VehicleVector(20, 300, -40), new Quaterniond().rotateXYZ(0.1, 0.2, -0.3));

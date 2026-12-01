@@ -301,7 +301,7 @@ class VehicleDashboardMenuTest {
                 var body = VehicleFixtures.body(kind, VehicleVector.ZERO);
                 body.transmission.mode = VehicleTransmission.Mode.MANUAL;
                 for (var choice : VehicleDashboardMenu.Page.values()) {
-                    if (kind != VehicleDefinition.Kind.CAR && choice == VehicleDashboardMenu.Page.GEARBOX) continue;
+                    if (!kind.hasGearbox() && choice == VehicleDashboardMenu.Page.GEARBOX) continue;
                     var scene = VehicleDashboardMenu.create(view(body, true), choice, 0,
                             (message, values) -> h.language.text(h.player, message, net.kyori.adventure.text.format.NamedTextColor.AQUA, values),
                             (_, _) -> { }, _ -> { }, _ -> { }, (_, _) -> { }).build();

@@ -265,8 +265,8 @@ async fn paper_delivery_rechecks_mentions_without_rewriting_the_committed_event(
     .await
     .unwrap();
     let committed = live.try_recv().unwrap();
-    let event = committed.paper_event().unwrap();
-    assert_eq!(chat.paper_delivery(event).mention_player_ids, [BOB]);
+    let first = chat.paper_delivery(committed.clone().into_paper_event().unwrap());
+    assert_eq!(first.mention_player_ids, [BOB]);
 
     assert!(
         store
@@ -280,9 +280,9 @@ async fn paper_delivery_rechecks_mentions_without_rewriting_the_committed_event(
             .unwrap()
             .is_some()
     );
-    let delivered = chat.paper_delivery(event);
+    let delivered = chat.paper_delivery(first.event.unwrap());
     assert!(delivered.mention_player_ids.is_empty());
-    assert_eq!(delivered.event.as_ref(), Some(event));
+    assert_eq!(delivered.event.as_ref(), Some(&committed.entry));
     chat.close().await.unwrap();
     store.close().await.unwrap();
 }
@@ -532,7 +532,11 @@ async fn public_web_and_native_posts_mention_bound_offline_players_by_account_na
             })
             .collect();
         assert_eq!(mentions, [(BOB, "@bOb".into())]);
-        assert_eq!(chat.paper_delivery(&event.entry).mention_player_ids, [BOB]);
+        assert_eq!(
+            chat.paper_delivery(event.into_paper_event().unwrap())
+                .mention_player_ids,
+            [BOB]
+        );
     }
     chat.project_game(Some(vec![ChatGamePeer {
         player: Some(player(BOB, "Bob")),
@@ -549,7 +553,7 @@ async fn public_web_and_native_posts_mention_bound_offline_players_by_account_na
         .unwrap();
     for _ in 0..2 {
         assert!(
-            chat.paper_delivery(&live.try_recv().unwrap().entry)
+            chat.paper_delivery(live.try_recv().unwrap().into_paper_event().unwrap())
                 .mention_player_ids
                 .is_empty()
         );

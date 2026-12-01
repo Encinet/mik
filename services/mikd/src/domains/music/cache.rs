@@ -27,7 +27,7 @@ pub(crate) struct CacheEntry {
     pub last_used_unix: i64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct CacheTrack {
     pub id: String,
     pub title: String,
@@ -87,28 +87,10 @@ impl Service {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let tracks = self
+        let entries = self
             .identities
-            .by_keys(
-                entries
-                    .iter()
-                    .map(|cached| (*cached.track).clone())
-                    .collect(),
-            )
+            .summaries_by_key(entries, |cached| &cached.track)
             .await?;
-        let tracks: HashMap<_, _> = tracks
-            .into_iter()
-            .map(|row| {
-                let track = CacheTrack {
-                    id: row.id.to_string(),
-                    title: label(&row.record.title),
-                    artist: label(&row.record.artist),
-                    album: label(&row.record.album),
-                    retired: row.retired,
-                };
-                (row.record.key, track)
-            })
-            .collect();
         let sources = match &self.source {
             Some(source) => source.snapshot().await,
             None => Vec::new(),
@@ -119,9 +101,15 @@ impl Service {
             .collect();
         Ok(entries
             .into_iter()
-            .map(|cached| CacheEntry {
+            .map(|(cached, row)| CacheEntry {
                 version: cached.version.simple().to_string(),
-                track: tracks.get(cached.track.as_ref()).cloned(),
+                track: row.map(|row| CacheTrack {
+                    id: row.id.to_string(),
+                    title: label(&row.record.title),
+                    artist: label(&row.record.artist),
+                    album: label(&row.record.album),
+                    retired: row.retired,
+                }),
                 channel: cached.track.platform.clone(),
                 source: cached.provider.map(|id| CacheSource {
                     name: names.get(&id).filter(|name| !name.is_empty()).cloned(),

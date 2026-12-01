@@ -15,10 +15,8 @@ import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.block.Jukebox;
 import org.bukkit.entity.Player;
-import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.encinet.mik.feature.entertainment.music.catalog.MusicTrack;
@@ -26,7 +24,9 @@ import org.encinet.mik.feature.entertainment.music.disc.MusicDiscResolver;
 import org.encinet.mik.feature.entertainment.music.jukebox.PlaybackOrigin;
 import org.encinet.mik.feature.entertainment.music.device.DeviceTarget;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
+import org.encinet.mik.feature.entertainment.music.device.JukeboxIdentity;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService;
+import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService.OutputLoss;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackSnapshot;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSettingsStore;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSoundSettings;
@@ -83,15 +83,9 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
         this.tasks = tasks;
         this.discs = discs;
         backend.setCompletionListener(this::ended);
-        backend.setPhysicalStarted((location, track, actor) -> {
-            UUID target = store.snapshot()
-                                  .devices()
-                                  .values()
-                                  .stream()
-                                  .filter(d -> location.equals(registry.location(d)))
-                                  .map(device -> device.group() == null ? device.id() : device.group())
-                                  .findFirst()
-                                  .orElse(null);
+        backend.setPhysicalStarted((location, deviceId, track, actor) -> {
+            MusicDevice device = device(location, deviceId);
+            UUID target = device == null ? null : device.playbackTargetId();
             store.transact(e -> {
                 e.tracks.put(track.id(), StoredTrack.of(track));
                 if (actor != null && target != null) {
@@ -119,7 +113,7 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
                            .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
     public void suspendOutput(MusicDevice d) {
-        UUID id = d.group() == null ? d.id() : d.group();
+        UUID id = d.playbackTargetId();
         Running r = running.get(id);
         if (r != null && d.id().equals(r.recordSource)) {
             try { stop(registry.target(id)); }
@@ -456,12 +450,13 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
     }
 
     private MusicDevice device(Jukebox box) {
-        String raw = box.getPersistentDataContainer().get(new NamespacedKey("mik","music_device_id"),PersistentDataType.STRING);
-        if (raw == null) return null;
-        try {
-            var device = store.snapshot().devices().get(UUID.fromString(raw));
-            return device != null && box.getLocation().equals(registry.location(device)) ? device : null;
-        } catch (IllegalArgumentException invalid) { return null; }
+        return device(box.getLocation(), JukeboxIdentity.read(box));
+    }
+    MusicDevice device(Location location, UUID id) {
+        MusicDevice device = id == null ? null : store.snapshot().devices().get(id);
+        return device != null && device.world().equals(location.getWorld().getUID())
+                && device.x() == location.getBlockX() && device.y() == location.getBlockY()
+                && device.z() == location.getBlockZ() ? device : null;
     }
     public boolean grouped(Jukebox box) {
         var device = device(box);
@@ -575,16 +570,17 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
         }
     }
     private void checkOverlap(DeviceTarget proposed, Map<UUID, MusicDevice> replacement) {
-        for (MusicDevice first : proposed.members())
-            for (UUID active : running.keySet()) {
-                if (active.equals(proposed.id()) || active.equals(first.group())
-                        || running.get(active).playback.paused())
+        var devices = store.snapshot().devices();
+        for (MusicDevice first : proposed.members()) {
+            MusicDevice a = replacement == null ? first : replacement.getOrDefault(first.id(), first);
+            for (var active : running.entrySet()) {
+                UUID id = active.getKey();
+                var run = active.getValue();
+                if (id.equals(proposed.id()) || id.equals(first.group()) || run.playback.paused())
                     continue;
-                for (MusicDevice other : registry.target(active).members()) {
-                    MusicDevice a = replacement == null ? first : replacement.get(first.id());
-                    if (a == null)
-                        a = first;
-                    if (!running.get(active).outputs.contains(other.id()))
+                for (UUID output : run.outputs) {
+                    MusicDevice other = devices.get(output);
+                    if (other == null || !id.equals(other.playbackTargetId()))
                         continue;
                     if (!a.world().equals(other.world()) || a.volume() == 0 || other.volume() == 0)
                         continue;
@@ -596,6 +592,7 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
                         throw new MusicProblem(MusicProblem.Code.OVERLAP);
                 }
             }
+        }
     }
     private void start(Player actor, DeviceTarget t, boolean automatic) {
         PlaybackProgram p = program(t.id());
@@ -763,21 +760,12 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
             return null;
         });
     }
-    private void ended(Location location, MusicTrack track, Throwable failure) {
+    private void ended(Location location, UUID deviceId, MusicTrack track, Throwable failure) {
         boolean failed = failure != null;
-        MusicDevice device = store.snapshot()
-                                     .devices()
-                                     .values()
-                                     .stream()
-                                     .filter(d -> {
-                                         Location l = registry.location(d);
-                                         return location.equals(l);
-                                     })
-                                     .findFirst()
-                                     .orElse(null);
+        MusicDevice device = device(location, deviceId);
         if (device == null)
             return;
-        UUID id = device.group() == null ? device.id() : device.group();
+        UUID id = device.playbackTargetId();
         Running r = running.get(id);
         if (r != null && r.recordTrack != null) {
             if (!r.recordTrack.id().equals(track.id()) || !r.outputs.remove(device.id())) return;
@@ -785,12 +773,8 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
             else r.failed.put(device.id(), MusicProblem.code(failure));
             return;
         }
-        if (!Objects.equals(program(id).current() == null
-                            ? null
-                            : program(device.group() == null ? device.id() : device.group())
-                                      .current()
-                                      .trackId(),
-                    track.id()))
+        var current = program(id).current();
+        if (current == null || !current.trackId().equals(track.id()))
             return;
         if (r == null || !r.outputs.remove(device.id()))
             return;
@@ -825,55 +809,73 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
     }
     private void stopOutput(DeviceTarget t) {
         running.remove(t.id());
-        for (MusicDevice d : t.members()) {
-            Jukebox b = registry.block(d);
-            if (b != null && settings.readExperienceMode(b) != JukeboxExperienceMode.RHYTHM)
-                backend.stop(b.getBlock());
-        }
+        t.members().forEach(this::stopDevice);
     }
-    public void unavailable(Location l, boolean destroyed) {
-        for (MusicDevice d : store.snapshot().devices().values())
-            if (l.equals(registry.location(d))) {
-                UUID id = d.group() == null ? d.id() : d.group();
-                Running r = running.get(id);
-                if (destroyed && r != null && d.id().equals(r.recordSource)) {
-                    stop(registry.target(id)); r = null;
+    private void stopDevice(MusicDevice device) {
+        Jukebox box = registry.block(device);
+        if (box != null && settings.readExperienceMode(box) != JukeboxExperienceMode.RHYTHM)
+            backend.stop(box.getBlock());
+    }
+
+    /** The output has already stopped. Only its original device and its synchronized followers are affected. */
+    public void outputInvalidated(Location location, UUID deviceId, OutputLoss loss) {
+        MusicDevice device = device(location, deviceId);
+        if (device == null) return;
+        UUID target = device.playbackTargetId();
+        Running active = running.get(target);
+        if (active != null) {
+            boolean detached = active.outputs.remove(deviceId);
+            if (deviceId.equals(active.recordSource) && loss != OutputLoss.UNLOADED) {
+                intents.cancel(target);
+                running.remove(target);
+                var members = store.snapshot().devices();
+                for (UUID id : active.outputs) {
+                    MusicDevice follower = members.get(id);
+                    if (follower != null && target.equals(follower.playbackTargetId())) stopDevice(follower);
                 }
-                if (r != null) {
-                    if (r.outputs.remove(d.id()) || !r.failed.containsKey(d.id()))
-                        r.failed.put(d.id(), MusicProblem.Code.OFFLINE);
-                }
-                backend.stop(l.getBlock());
-                if (r != null && !destroyed) saveDetached(id, r);
-                if (destroyed)
-                    store.transact(e -> {
-                        e.devices.remove(d.id());
-                        e.programs.remove(d.id());
-                        e.checkpoints.remove(d.id());
-                        if (d.group() != null) {
-                            MusicState.Group g = e.groups.get(d.group());
-                            if (g != null) {
-                                List<UUID> members = g.members()
-                                                             .stream()
-                                                             .filter(member -> !member.equals(d.id()))
-                                                             .toList();
-                                Map<UUID, MusicState.Recovery> recovery = new HashMap<>(g.recovery());
-                                recovery.remove(d.id());
-                                if (members.isEmpty()) {
-                                    e.groups.remove(g.id());
-                                    e.programs.remove(g.id());
-                                    e.checkpoints.remove(g.id());
-                                    e.bindings.values().removeIf(binding -> binding.target().equals(g.id()));
-                                } else
-                                    e.groups.put(g.id(),
-                                            new MusicState.Group(g.id(), g.name(), members, recovery,
-                                                    g.gain(), g.version() + 1));
-                            }
-                        }
-                        e.bindings.values().removeIf(b -> b.target().equals(d.id()));
-                        return null;
-                    });
+            } else if (loss == OutputLoss.REPLACED) {
+                active.failed.remove(deviceId);
+            } else {
+                var reason = loss == OutputLoss.UNLOADED ? MusicProblem.Code.OFFLINE : MusicProblem.Code.UNAVAILABLE;
+                if (detached || !active.failed.containsKey(deviceId)) active.failed.put(deviceId, reason);
+                saveDetached(target, active);
             }
+        }
+        if (loss == OutputLoss.REPLACED) forgetDevice(device);
+    }
+
+    private void forgetDevice(MusicDevice device) {
+        main(store.transact(editor -> {
+            MusicDevice removed = editor.devices.remove(device.id());
+            if (removed == null) return null;
+            forgetTarget(editor, removed.id());
+            var group = removed.group() == null ? null : editor.groups.get(removed.group());
+            if (group != null) {
+                var members = group.members().stream().filter(id -> !id.equals(removed.id())).toList();
+                if (members.isEmpty()) {
+                    editor.groups.remove(group.id());
+                    forgetTarget(editor, group.id());
+                } else {
+                    var recovery = new HashMap<>(group.recovery());
+                    recovery.remove(removed.id());
+                    editor.groups.put(group.id(), new MusicState.Group(group.id(), group.name(), members,
+                            recovery, group.gain(), group.version() + 1));
+                }
+            }
+            return null;
+        }), () -> {
+            UUID target = device.playbackTargetId();
+            var state = store.snapshot();
+            if (!state.devices().containsKey(target) && !state.groups().containsKey(target)) {
+                intents.cancel(target);
+                running.remove(target);
+            }
+        });
+    }
+    private static void forgetTarget(MusicState.Editor editor, UUID target) {
+        editor.programs.remove(target);
+        editor.checkpoints.remove(target);
+        editor.bindings.values().removeIf(binding -> binding.target().equals(target));
     }
     @Override
     public void validateSound(DeviceTarget target) {
@@ -894,20 +896,10 @@ public final class MusicPlaybackController implements MusicGroupService.Outputs,
         suspendOutput(device);
     }
     public void loaded(Jukebox box) {
-        String raw = box.getPersistentDataContainer().get(
-                new NamespacedKey("mik", "music_device_id"), PersistentDataType.STRING);
-        if (raw == null)
+        MusicDevice d = device(box);
+        if (d == null || settings.readExperienceMode(box) == JukeboxExperienceMode.RHYTHM)
             return;
-        MusicDevice d;
-        try {
-            d = store.snapshot().devices().get(UUID.fromString(raw));
-        } catch (IllegalArgumentException invalid) {
-            return;
-        }
-        if (d == null || !box.getLocation().equals(registry.location(d))
-                || settings.readExperienceMode(box) == JukeboxExperienceMode.RHYTHM)
-            return;
-        UUID id = d.group() == null ? d.id() : d.group();
+        UUID id = d.playbackTargetId();
         Running r = running.get(id);
         if (r != null && r.recordTrack != null && !r.outputs.contains(d.id())) {
             startRecordOutput(null,registry.target(id),r,d,PlaybackOrigin.AUTOMATIC);

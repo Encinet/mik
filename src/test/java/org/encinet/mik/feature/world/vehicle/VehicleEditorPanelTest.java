@@ -10,6 +10,37 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class VehicleEditorPanelTest {
+    @Test void aligningTheWholeModelTurnsTheMeshAndSeatAroundThePreviewCenterWhileTheDrivingDirectionStaysFixed() throws Exception {
+        try (var h = new VehicleEditorHarness()) {
+            h.edit();
+            h.editor.mutate(h.player, draft -> draft.changePart(0, "position", "3 2 4"));
+            h.editor.anchor(h.player);
+            var before = h.editor.preview(h.player);
+            var center = VehicleModel.bounds(before.parts()).center();
+            var pivot = VehicleEditorGeometry.world(before.origin(), center.multiply(before.scale()));
+            var geometry = h.mesh().matrix.get();
+            h.click("rotation"); h.click("turn:right");
+            assertEquals(before.origin().getYaw(), h.editor.preview(h.player).origin().getYaw());
+            assertFalse(geometry.equals(h.mesh().matrix.get(), 1.0E-6f));
+            h.click("manual");
+            h.form.get().onSubmit().accept(h.player, new org.encinet.mik.shared.menu.MenuInputForm.Values(java.util.Map.of("pitch", "17", "yaw", "-12.5", "roll", "23")));
+            var turned = h.editor.preview(h.player);
+            var rotation = new VehicleModelRotation(17, -12.5, 23);
+            assertEquals(0, pivot.distance(VehicleEditorGeometry.world(turned.origin(), rotation.toBody(center).multiply(turned.scale()))), 1.0E-8);
+            var seat = turned.handles().stream().filter(handle -> handle.key().equals("SEATS:0")).findFirst().orElseThrow();
+            assertEquals(rotation.toBody(h.definition.seats().getFirst().position()), seat.point());
+            h.click("apply");
+            assertEquals(rotation, h.saved.get().rotation());
+            assertEquals(h.definition.seats(), h.saved.get().seats());
+            assertEquals(h.definition.colliders(), h.saved.get().colliders());
+            var mesh = h.mesh().matrix.get();
+            h.click("back"); h.click("front"); h.click("front:right");
+            assertTrue(mesh.equals(h.mesh().matrix.get(), 1.0E-5f));
+            h.click("undo"); h.click("undo"); h.click("undo"); h.click("save");
+            assertEquals(VehicleModelRotation.LEVEL, h.saved.get().rotation());
+        }
+    }
+
     @Test void overviewLeadsToSeatValuesAndSaveHistoryStayOnTheSelectedTool() throws Exception {
         try (var h = new VehicleEditorHarness()) {
             h.edit();
@@ -22,7 +53,8 @@ class VehicleEditorPanelTest {
             var minus = UiSceneTestSupport.element(frame, "nudge:0:-1");
             var value = UiSceneTestSupport.element(frame, "value:0");
             var plus = UiSceneTestSupport.element(frame, "nudge:0:1");
-            assertTrue(minus.x() < value.x() && value.x() < plus.x());
+            // Looking along +Z, local +X is the rider's left.
+            assertTrue(plus.x() < value.x() && value.x() < minus.x());
             assertTrue(PlainTextComponentSerializer.plainText().serialize(value.node().content().label()).contains("0.1"));
             assertNotNull(UiSceneTestSupport.element(frame, "manual"));
             assertNotNull(UiSceneTestSupport.element(frame, "step"));

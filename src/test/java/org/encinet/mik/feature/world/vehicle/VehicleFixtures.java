@@ -7,9 +7,12 @@ import java.util.List;
 
 final class VehicleFixtures {
     static VehicleDefinition definition(VehicleDefinition.Kind kind) {
-        return VehicleDefinition.preset("test_" + kind.name().toLowerCase(java.util.Locale.ROOT), kind,
+        var model = VehicleDefinition.preset("test_" + kind.name().toLowerCase(java.util.Locale.ROOT), kind,
                 List.of(part(new Matrix4f().translation(-1, 0, -2).scale(2, 1, 4))),
                 new VehicleDefinition.Collider(new VehicleVector(0, 0.5, 0), new VehicleVector(1, 0.5, 2)));
+        var draft = new VehicleModelDraft(model);
+        draft.collider("add", -1, VehicleModel.bounds(model.parts()));
+        return draft.validate();
     }
     static VehicleDefinition.Part part(Matrix4f matrix) {
         return new VehicleDefinition.Part(VehicleDefinition.PartKind.BLOCK, "minecraft:stone", matrix,

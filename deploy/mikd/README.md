@@ -43,6 +43,8 @@ readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | 
 
 `mikd` 启动时自动读取两份 YAML；缺少哪份就关闭对应功能。存在的 YAML 须对服务账号可读。Paper 直接使用 `/run/mik/mikd.sock`、后台账号 `mikd` 和实例名 `paper`，标准部署不需要 `plugins/mik/mikd.yml`。
 
+后台默认按可用 CPU 数启动最多 4 个 Tokio 异步工作线程。需要指定数量时，可通过服务环境变量 `TOKIO_WORKER_THREADS` 覆盖。SQLite、阻塞文件操作和 Wiki 索引另用后台线程。
+
 ## 更新
 
 - **改后台配置**后，在 [控制台](#本机运维)的 Overview 页按 `r` 重启。修改单元时先执行 `sudo systemctl daemon-reload`。

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 impl ChatService {
-    pub(crate) fn paper_delivery(&self, event: &ChatEvent) -> PaperChatDelivery {
+    pub(crate) fn paper_delivery(&self, event: ChatEvent) -> PaperChatDelivery {
         let body = match event
             .record
             .as_ref()
@@ -39,7 +39,7 @@ impl ChatService {
             }
         }
         PaperChatDelivery {
-            event: Some(event.clone()),
+            event: Some(event),
             mention_player_ids: players.into_iter().map(|id| id.to_string()).collect(),
         }
     }

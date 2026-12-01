@@ -145,7 +145,7 @@ fn style(content: &Content) -> Option<ChatTextStyle> {
 fn label(content: &Content) -> Cow<'_, str> {
     match content {
         Content::Text(run) => Cow::Borrowed(&run.text),
-        Content::Reference(reference) => Cow::Owned(label_text(&reference.runs)),
+        Content::Reference(reference) => label_text(&reference.runs),
         Content::Description(description) => description_label(description),
     }
 }

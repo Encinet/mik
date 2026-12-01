@@ -6,6 +6,13 @@ import org.joml.Matrix4f;
 final class VehicleEditorFacing {
     private VehicleEditorFacing() { }
 
+    enum Side {
+        LEFT(3), RIGHT(1), BACK(2);
+        final int turns;
+        Side(int turns) { this.turns = turns; }
+        String key() { return name().toLowerCase(java.util.Locale.ROOT); }
+    }
+
     static VehicleVector rebase(VehicleVector point, int turns) {
         return switch (Math.floorMod(turns, 4)) {
             case 1 -> new VehicleVector(point.coordinateZ(), point.coordinateY(), -point.coordinateX());

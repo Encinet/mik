@@ -26,6 +26,7 @@ import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSettingsStore;
 import org.encinet.mik.feature.entertainment.music.device.MusicDevice;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService;
+import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService.OutputLoss;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackSnapshot;
 import org.encinet.mik.feature.entertainment.music.jukebox.PlaybackOrigin;
 import org.encinet.mik.feature.entertainment.music.jukebox.PlaybackStatus;
@@ -122,7 +123,7 @@ class MusicGroupDiscPlaybackTest {
         var snapshot = controller.snapshot(group);
         assertEquals(track,snapshot.track()); assertNull(snapshot.entry()); assertNotNull(snapshot.generation());
         assertEquals(before,controller.program(group));
-        completion.ended(boxes.get(0).getLocation(),track,null);
+        completion.ended(boxes.get(0).getLocation(),members.getFirst().id(),track,null);
         assertTrue(playing.isEmpty()); assertEquals(before,controller.program(group));
     }
     @Test void takingTheDiscOutThroughAnEmptyMemberStopsEveryOutput() {
@@ -153,6 +154,36 @@ class MusicGroupDiscPlaybackTest {
         controller.recordRemoved(boxes.getFirst());
         assertTrue(playing.isEmpty()); assertEquals(before,controller.program(group));
     }
+    @Test void losingTheSourceRecordByCommandStopsFollowersAndPreservesTheDeviceAndSavedProgram() {
+        var program = controller.program(group);
+        insert(0, false);
+        loseOutput(0, OutputLoss.RECORD_CHANGED);
+        assertTrue(playing.isEmpty());
+        assertEquals(program, controller.program(group));
+        assertEquals(members.getFirst(), store.snapshot().devices().get(members.getFirst().id()));
+    }
+
+    @Test void replacingThePhysicalSourceKeepsANewJukeboxAtTheSameCoordinatesPlaying() {
+        var original = members.getFirst();
+        var replacement = new MusicDevice(UUID.randomUUID(), worldId, "world", original.x(), original.y(),
+                original.z(), "Replacement", 100, 64, null, 0);
+        store.transact(editor -> { editor.devices.put(replacement.id(), replacement); return null; }).join();
+        var previous = insert(0, true);
+        var newSong = track("new-disc");
+        var source = boxes.getFirst();
+        playing.put(source.getBlock(), newSong);
+
+        completion.ended(source.getLocation(), replacement.id(), previous, null);
+        controller.outputInvalidated(boxes.getLast().getLocation(), original.id(), OutputLoss.REPLACED);
+        assertEquals(previous, playing.get(boxes.getLast().getBlock()));
+        controller.outputInvalidated(source.getLocation(), original.id(), OutputLoss.REPLACED);
+        store.transact(_ -> null).join();
+        assertEquals(Map.of(source.getBlock(), newSong), playing);
+        assertFalse(store.snapshot().devices().containsKey(original.id()));
+        assertEquals(replacement, store.snapshot().devices().get(replacement.id()));
+        assertEquals(List.of(members.getLast().id()), store.snapshot().groups().get(group).members());
+    }
+
     @Test void removingTheMemberHoldingTheRecordStopsTheGroupBeforeItsSourceBecomesIndependent() {
         insert(0,false);
         controller.departed(members.getFirst());
@@ -160,9 +191,10 @@ class MusicGroupDiscPlaybackTest {
         controller.loaded(boxes.get(1));
         assertTrue(playing.isEmpty());
     }
-    @Test void reloadingAVanillaMemberDoesNotRestartTheHealthyOutput() {
-        var track = insert(0,true); var previous = controller.snapshot(group).generation();
-        controller.unavailable(boxes.get(1).getLocation(),false);
+    @ParameterizedTest @ValueSource(ints={0,1})
+    void reloadingAVanillaMemberDoesNotRestartTheHealthyOutput(int source) {
+        var track = insert(source,true); var previous = controller.snapshot(group).generation();
+        loseOutput(1, OutputLoss.UNLOADED);
         controller.loaded(boxes.get(1));
         var next = controller.snapshot(group);
         assertEquals(track,next.track()); assertEquals(previous,next.generation());
@@ -189,7 +221,7 @@ class MusicGroupDiscPlaybackTest {
         }).join();
         for (var box : boxes) when(box.hasRecord()).thenReturn(true);
         finish(controller.control(player,group,MusicPlaybackController.Action.RESUME));
-        completion.ended(boxes.getFirst().getLocation(),first,null);
+        completion.ended(boxes.getFirst().getLocation(),members.getFirst().id(),first,null);
         runMain();
         assertEquals(next,controller.snapshot(group).track());
         for (var box : boxes) verify(backend).playProgram(isNull(),eq(box),eq(next),any(),any());
@@ -198,11 +230,41 @@ class MusicGroupDiscPlaybackTest {
 
     @Test void aReloadedMemberWithAnOldRecordRejoinsTheDigitalProgram() throws Exception {
         finish(controller.control(player,group,MusicPlaybackController.Action.RESUME));
-        controller.unavailable(boxes.get(1).getLocation(),false);
+        loseOutput(1, OutputLoss.UNLOADED);
         when(boxes.get(1).hasRecord()).thenReturn(true);
         controller.loaded(boxes.get(1));
         assertEquals(2,playing.size());
         verify(backend,times(2)).playProgram(any(),eq(boxes.get(1)),any(),any(),any());
+    }
+
+    @Test void destroyingAnActiveGroupDoesNotBlockPlaybackOnAnotherDevice() throws Exception {
+        var persisted = new MusicDeviceRegistry(store, settings, (_, _) -> true, _ -> world);
+        when(registry.target(any(UUID.class))).thenAnswer(call -> persisted.target(call.getArgument(0)));
+        when(registry.playbackTarget(any(UUID.class))).thenAnswer(call -> persisted.playbackTarget(call.getArgument(0)));
+        finish(controller.control(player, group, MusicPlaybackController.Action.RESUME));
+
+        loseOutput(0, OutputLoss.REPLACED);
+        var replacement = new MusicDevice(UUID.randomUUID(), worldId, "world", 0, 64, 0,
+                "New speaker", 100, 64, null, 0);
+        when(registry.block(replacement)).thenReturn(boxes.getFirst());
+        store.transact(editor -> {
+            editor.devices.put(replacement.id(), replacement);
+            return null;
+        }).join();
+        assertEquals(List.of(members.getLast().id()), store.snapshot().groups().get(group).members());
+        assertEquals(track("queued"), playing.get(boxes.getLast().getBlock()));
+        var next = track("next");
+        var request = new MusicSubmission(player.getUniqueId(), replacement.id(), List.of(next), PlaybackProgram.Submission.INSERT);
+        assertEquals(MusicProblem.Code.OVERLAP,
+                assertThrows(MusicProblem.class, () -> controller.submit(player, request)).code());
+
+        loseOutput(1, OutputLoss.REPLACED);
+        store.transact(_ -> null).join();
+        assertFalse(store.snapshot().groups().containsKey(group));
+
+        finish(controller.submit(player, request));
+        assertEquals(Map.of(boxes.getFirst().getBlock(), next), playing);
+        assertTrue(controller.outputFailures(group).isEmpty());
     }
 
     @Test void rejectedPlaybackAndRetryReportTheOutputFailureInsteadOfCallingTheDeviceOffline() throws Exception {
@@ -222,7 +284,8 @@ class MusicGroupDiscPlaybackTest {
         }).join();
         finish(controller.control(player, group, MusicPlaybackController.Action.RESUME));
         var gone = new MusicMedia.ReadException(MusicFailure.Code.VERSION_GONE);
-        for (var box : boxes) completion.ended(box.getLocation(), track("queued"), gone);
+        for (int i = 0; i < boxes.size(); i++)
+            completion.ended(boxes.get(i).getLocation(), members.get(i).id(), track("queued"), gone);
         var expected = controller.snapshot(group);
         assertEquals(pinned, expected.mediaVersion());
         assertEquals(40_000L, expected.positionMillis());
@@ -242,6 +305,11 @@ class MusicGroupDiscPlaybackTest {
         assertNotEquals(expected.generation(), controller.snapshot(group).generation());
     }
 
+    private void loseOutput(int member, OutputLoss loss) {
+        var box = boxes.get(member);
+        playing.remove(box.getBlock());
+        controller.outputInvalidated(box.getLocation(), members.get(member).id(), loss);
+    }
     private MusicTrack track(String id) {
         return MusicTestTracks.managed(id, new TrackDetails(id,null,null, null));
     }

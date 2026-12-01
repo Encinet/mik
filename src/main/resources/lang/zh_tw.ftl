@@ -868,6 +868,10 @@ plot-member-removed = 已移除項目成員。
 plot-menu-access = 成員與權限
 plot-menu-add-member = 新增成員
 plot-menu-atmosphere = 環境
+plot-menu-block-updates-allowed = 方塊更新：允許
+plot-menu-block-updates-disabled = 方塊更新：禁止
+plot-menu-block-updates-hint = 禁止壓力板、紅石、液體流動和自然生長等更新。
+plot-menu-block-updates-inherited = 上層地段已禁止方塊更新。
 plot-menu-clear = 晴朗
 plot-menu-confirm-delete = 確定刪除 { $arg0 } 的登記？保護、成員權限與設定將被移除，無法復原；建築會保留。
 plot-menu-confirm-subplot-transfer = 將「{ $arg0 }」轉給 { $arg1 }？母專案所有者仍可管理。
@@ -1047,7 +1051,7 @@ vehicle-menu-label =
         [hide-preview] 隱藏 3D 預覽
         [reload-hint] 所有載具須停車、熄火且無人乘坐。草稿保留；外部已變更的模型須重新開啟。
         [pick-hint] 瞄準展示實體後右鍵選取整組；潛行右鍵取消，30 秒後到期。
-        [spawn-hint] 世界座標預設位於前方四格；載具依生成時的水平視角定向。
+        [spawn-hint] 預設在前方四格生成，行駛方向與生成時的水平朝向一致。
         [zoom-in] 放大預覽
         [zoom-out] 縮小預覽
         [frame] 在面前重新擺放
@@ -1077,9 +1081,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] 前進鍵給油，後退鍵煞車，左右移動鍵轉向，跳躍鍵拉手煞車。手排可用滾輪換檔，換手鍵切換自排或手排。
-        [BOAT] 前進與後退鍵或滾輪調整推進力，左右移動鍵轉向，換手鍵切換穩定輔助。
-       *[PLANE] 前進與後退鍵控制俯仰，左右移動鍵轉向與側傾，滾輪調整推力。跳躍鍵在地面煞車，換手鍵切換穩定輔助。
+        [ROAD] 前進鍵給油，後退鍵煞車，左右移動鍵轉向，跳躍鍵拉手煞車。手排可用滾輪換檔，換手鍵切換自排或手排。
+        [WATER] 前進與後退鍵或滾輪調整推進力，左右移動鍵轉向，換手鍵切換穩定輔助。
+       *[FLIGHT] 前進與後退鍵控制俯仰，左右移動鍵轉向與側傾，滾輪調整推力。跳躍鍵在地面煞車，換手鍵切換穩定輔助。
     }
     關閉選單後才能使用滾輪和換手快捷鍵。按潛行鍵離開載具。
 vehicle-dash-assisted = 穩定輔助
@@ -1127,12 +1131,13 @@ vehicle-group-limit = 最多匯入 128 個展示實體，分組總成員不得�
 vehicle-group-not-found = 未找到展示分組。請先選擇分組、瞄準方塊/物品展示，或指定實體 UUID。
 vehicle-group-selected = 已選擇群組：{ $arg0 }個顯示實體 · 根實體 { $arg1 }
 vehicle-hud-boat = { $arg0 } 節  ·  推進 { $arg1 }%  ·  航向 { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h  ·  高度 { $arg1 } m  ·  垂速 { $arg2 } m/s  ·  油门 { $arg3 }%  ·  { $arg4 }
 vehicle-hud-status = 燃料 { $arg0 }%  ·  車況 { $arg1 }%  ·  { $arg2 }
 vehicle-model-center = 重心
 vehicle-model-choice = { $arg0 ->
     [CAR] 汽車
+    [MOTORCYCLE] 機車
     [BOAT] 動力船
     [PLANE] 固定翼飛機
     [BODY] 車身
@@ -1165,6 +1170,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] 最高速度（km/h）
     [support-length] 支撐行程（公尺）
     [grip] 抓地力
+    [maximum-lean] 最大過彎傾角（°）
     [center-of-mass] 重心
     [inertia] 三軸轉動慣量
     [engine-torque] 峰值扭矩
@@ -1195,21 +1201,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] 俯仰
+    [yaw] 偏航
+    [roll] 側傾
     [size-x] 完整寬度 X（公尺）
     [size-y] 完整高度 Y（公尺）
     [size-z] 完整長度 Z（公尺）
    *[other] { $arg0 }
     }
 vehicle-model-field-range = 數值範圍：0 < 數值 ≤ { $arg0 }
-vehicle-model-front = 車頭方向（+Z）
+vehicle-model-front = 設定車頭
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] 目前 −X 一側
-    [back] 目前後方（−Z）
-    [positive-x] 目前 +X 一側
-    [look] 使用我的水平視線方向（吸附至 90°）
-   *[other] 將這一側設為車頭
+    [left] 將左側設為車頭
+    [right] 將右側設為車頭
+    [back] 將車尾設為車頭
+   *[look] 依視線選擇車頭
     }
-vehicle-model-front-hint = 在 3D 中選擇車頭箭頭。車身維持原位，座位、出口和物理點同步換算；以 90° 為單位轉向，可整體復原。
+vehicle-model-front-hint = 藍色箭頭指向行駛方向。以面向箭頭時的左右為準，選擇新車頭所在的一側。車身留在原位。
+vehicle-model-front-look-hint = 面向希望行駛的方向，按右鍵採用最接近的一側。潛行時按右鍵取消。
+vehicle-model-driving-direction = ↑ 行駛方向
+vehicle-model-rotation = 旋轉整台載具
+vehicle-model-rotation-hint = 以藍色行駛箭頭為準，調整整個模型與座位的姿態。可逐步抬頭、轉向、側傾，也可直接輸入三個角度。
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] 車頭下壓 { $arg1 }°
+    [nose-up] 車頭上抬 { $arg1 }°
+    [bank-left] 車身左傾 { $arg1 }°
+    [bank-right] 車身右傾 { $arg1 }°
+    [left] 左轉 { $arg1 }°
+   *[right] 右轉 { $arg1 }°
+    }
+vehicle-model-lean-hint = 可設為 0–{ $arg0 }°。過彎時車身會隨車速向彎內傾斜，設為 0° 可關閉過彎側傾。
+vehicle-model-nudge = { $arg0 ->
+    [right] 向右 { $arg1 }
+    [left] 向左 { $arg1 }
+    [down] 向下 { $arg1 }
+    [up] 向上 { $arg1 }
+    [back] 向後 { $arg1 }
+   *[forward] 向前 { $arg1 }
+    }
+vehicle-model-fit-seat = 試坐並微調
+vehicle-model-fit-new = 新增乘客座並試坐
+vehicle-model-fit-hint = 用移動鍵依車頭方向前後左右微調。跳躍升高，交換手持物品降低，滾輪切換步長。右鍵採用，潛行取消。
+vehicle-model-fit-status = 步長 { $arg0 } 格 · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · 右鍵採用，潛行取消
+vehicle-model-fit-blocked = 該處有障礙或超出試坐範圍。
+vehicle-model-fit-unavailable = 請先下車，在可騎乘的位置重試。
+vehicle-model-seats-full = 座位已達上限（{ $arg0 }）。
+vehicle-model-seat-name = 座位名稱
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1239,7 +1277,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] 容量使用遊戲燃料單位；消耗以每秒計。
     [boat] 浮力在船隻類型生效；其他類型的參數繼續保留。
     [plane] 機翼面積和升力在飛機類型生效；其他類型的參數繼續保留。
-    [power] 調整目前載具的轉速與扭矩；汽車的變速箱參數繼續保留。
+    [power] 調整這輛載具的引擎轉速與扭力。
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1258,7 +1296,8 @@ vehicle-model-add-here = 在腳下新增支撐點
 vehicle-model-anchor = 在面前重新擺放
 vehicle-model-animation = 動畫
 vehicle-model-apply = 套用 / 確認
-vehicle-model-auto = 重建包圍碰撞盒
+vehicle-model-auto = 使用展示元件外形
+vehicle-model-display-hull = 碰撞會隨展示元件更新。新增碰撞盒可切換為自訂外框。
 vehicle-model-block = 方塊
 vehicle-model-center-here = 將重心設定在腳下
 vehicle-model-center-look = 將重心設定在視線命中處
@@ -1289,8 +1328,8 @@ vehicle-model-panel = 返回編輯面板
 vehicle-model-editor-help = { $arg0 ->
    *[overview] 先選下方的編輯分類，再選物件與工具；儲存與復原始終位於底欄。
     [parts] 管理模型可見的方塊、物品與文字。選擇部件後修改內容、位置、旋轉或縮放。
-    [seats] 選擇座位，分別設定乘坐位置與下車出口；模型必須保留一個駕駛位。
-    [colliders] 選擇碰撞盒，編輯中心與完整尺寸；也可新增盒子或依模型自動包圍。
+    [seats] 選擇座位即可試坐、命名或調整下車點。新增乘客座可配置副駕駛座與後座。
+    [colliders] 查看隨展示元件更新的外框，也可新增自訂碰撞盒。
     [supports] 選擇接地點並調整位置，用於地面支撐或船體浮力取樣。
     [parameters] 先選參數分組，再點選欄位修改數值。
     [tools] 調整預覽、在場景中點選物件或檢查草稿。放棄修改前會確認。
@@ -1331,7 +1370,7 @@ vehicle-model-pick-hint = 請開啟預覽並看向方塊或物品組件，或先
 vehicle-model-place-cancelled = 視線放置已取消（逾時、編輯狀態變化或主動取消）。
 vehicle-model-place-hint = 視線放置已就緒：30 秒內瞄準世界方塊或個人預覽表面，主手右擊確認；潛行右擊取消。
 vehicle-model-position = 位置 / 軸向微調
-vehicle-model-position-hint = 局部座標：+Y 向上，+Z 朝車頭。按鈕依步長移動；精確輸入設定絕對位置。
+vehicle-model-position-hint = 前後左右以車頭為準，每次移動一個步長。精確輸入使用局部 X、Y、Z 座標。
 vehicle-model-preview = 個人預覽
 vehicle-model-preview-failed = 預覽暫不可用，草稿已保留：{ $arg0 }
 vehicle-model-preview-hint = 預覽已顯示。需要直接點選模型時，請進入 3D 點選模式。

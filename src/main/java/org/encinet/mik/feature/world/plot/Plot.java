@@ -8,6 +8,8 @@ import java.util.UUID;
 public record Plot(UUID id, UUID world, UUID owner, String name,
                    long createdAt, Set<PlotGeometry.Cell> cells, Map<UUID, Role> members,
                    Map<String, Boolean> flags, UUID parentId) {
+    static final String BLOCK_UPDATES_DISABLED = "settings.block_updates_disabled";
+
     public enum Role { ADMIN, COLLABORATOR }
 
     public Plot {
@@ -19,6 +21,8 @@ public record Plot(UUID id, UUID world, UUID owner, String name,
     }
 
     public boolean subPlot() { return parentId != null; }
+
+    boolean blockUpdatesDisabled() { return Boolean.TRUE.equals(flags.get(BLOCK_UPDATES_DISABLED)); }
 
     public boolean canBuild(UUID actor, boolean staff) {
         return allows("build", actor, false, staff);

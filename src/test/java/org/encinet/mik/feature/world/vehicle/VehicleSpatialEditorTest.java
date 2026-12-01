@@ -13,7 +13,7 @@ class VehicleSpatialEditorTest {
     @Test void choosingTheFrontKeepsTheActualPreviewMeshInPlaceAndUndoRestoresIt() throws Exception {
         try (var h = new VehicleEditorHarness()) {
             h.edit(); var original = h.mesh().matrix.get();
-            h.click("front"); h.click("front:positive-x");
+            h.click("front"); h.click("front:left");
             assertTrue(original.equals(h.mesh().matrix.get(), 1.0E-5f));
             h.click("undo"); assertTrue(original.equals(h.mesh().matrix.get(), 1.0E-5f));
             h.click("redo"); h.editor.save(h.player, true);
@@ -81,7 +81,7 @@ class VehicleSpatialEditorTest {
 
     @Test void createWizardOpensTheEditorPanelAndPreviewToolsKeepTheDraft() throws Exception {
         try (var h = new VehicleEditorHarness()) {
-            h.editor.newModel(h.player, VehicleModelEditor.Source.EMPTY); h.click("CAR");
+            h.editor.newModel(h.player, VehicleModelEditor.Source.NEW); h.click("CAR");
             var duplicate = new MenuInputForm.Values(Map.of("value", h.definition.id()));
             assertNotNull(h.form.get().validation().apply(h.player, duplicate));
             var values = new MenuInputForm.Values(Map.of("value", "new_car"));
@@ -102,7 +102,7 @@ class VehicleSpatialEditorTest {
 
     @Test void closingTheCreationWizardInvalidatesItsIdForm() throws Exception {
         try (var h = new VehicleEditorHarness()) {
-            h.editor.newModel(h.player, VehicleModelEditor.Source.EMPTY);
+            h.editor.newModel(h.player, VehicleModelEditor.Source.NEW);
             h.click("CAR");
             var form = h.form.get();
             var values = new MenuInputForm.Values(Map.of("value", "new_car"));

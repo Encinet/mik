@@ -72,6 +72,7 @@ final class VehicleEditorHarness implements AutoCloseable {
             bukkit.when(() -> Bukkit.createBlockData(anyString())).thenReturn(block);
             when(world.spawn(any(Location.class), eq(BlockDisplay.class), org.mockito.ArgumentMatchers.<Consumer<BlockDisplay>>any())).thenAnswer(invocation -> {
                 var mesh = new Mesh(mock(BlockDisplay.class), invocation.getArgument(0)); meshes.add(mesh);
+                when(((BlockDisplay) mesh.display).getBlock()).thenReturn(block);
                 invocation.<Consumer<BlockDisplay>>getArgument(2).accept((BlockDisplay) mesh.display);
                 return mesh.display;
             });

@@ -40,14 +40,14 @@ class MenuWindowDragTest {
         var group = base.frame().groups().getFirst();
         var transform = UiTransform.IDENTITY.translated(40,20,0).rotated(30,15,0);
         var movedFrame = MenuWindowDrag.frame(base.frame(),group.path(),transform);
-        var moved = base.reposition(movedFrame,1,FloatingMenuFieldOfView.DEFAULT,1,UiPalette.DEFAULT);
+        var moved = base.reposition(movedFrame,1,FloatingMenuFieldOfView.DEFAULT,UiPalette.DEFAULT);
         String body = base.frame().elements().getFirst().path();
         assertEquals(base.frame().elements(),moved.frame().elements());
         assertSame(base.measurements().get(body),moved.measurements().get(body));
         assertNotEquals(base.poses().get(body),moved.poses().get(body));
         assertNotEquals(base.definition().decorations().get("local"),moved.definition().decorations().get("local"));
         assertEquals(moved.poses().get(body).rotation(),moved.panels().getFirst().pose().rotation());
-        var restored = base.reposition(MenuWindowDrag.frame(base.frame(),group.path(),UiTransform.IDENTITY),1,FloatingMenuFieldOfView.DEFAULT,1,UiPalette.DEFAULT);
+        var restored = base.reposition(MenuWindowDrag.frame(base.frame(),group.path(),UiTransform.IDENTITY),1,FloatingMenuFieldOfView.DEFAULT,UiPalette.DEFAULT);
         assertEquals(base.poses(),restored.poses());
         assertEquals(base.definition().decorations(),restored.definition().decorations());
     }

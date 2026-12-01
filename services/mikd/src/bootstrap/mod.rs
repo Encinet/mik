@@ -7,7 +7,7 @@ use crate::{
     domains::{announcements::Announcements, social},
 };
 use config::{Command, Config};
-use std::io;
+use std::{io, num::NonZeroUsize, thread::available_parallelism};
 
 /// Runs the daemon, validates startup parameters or opens local administration.
 ///
@@ -34,7 +34,13 @@ pub fn run() -> io::Result<()> {
         eprintln!("mikd QQ moderation unavailable: {error}");
         None
     });
-    tokio::runtime::Builder::new_multi_thread()
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    // SQLite, blocking I/O and indexing have their own workers.
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let cpus = available_parallelism().map_or(1, NonZeroUsize::get);
+        runtime.worker_threads(cpus.min(4));
+    }
+    runtime
         .enable_all()
         .build()?
         .block_on(runtime::run(config, qq_moderation))

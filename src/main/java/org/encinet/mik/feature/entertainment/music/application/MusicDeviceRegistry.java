@@ -13,13 +13,12 @@ import java.util.function.Function;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Jukebox;
 import org.bukkit.entity.Player;
-import org.bukkit.persistence.PersistentDataType;
 import org.encinet.mik.feature.entertainment.music.device.DeviceTarget;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
+import org.encinet.mik.feature.entertainment.music.device.JukeboxIdentity;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSettingsStore;
 import org.encinet.mik.feature.entertainment.music.device.MusicDevice;
 import org.encinet.mik.feature.entertainment.music.playlist.Playlist;
@@ -32,7 +31,6 @@ public final class MusicDeviceRegistry {
     private final JukeboxSettingsStore settings;
     private final BiPredicate<Player, Location> permission;
     private final Function<UUID, World> worlds;
-    private final NamespacedKey identity = new NamespacedKey("mik", "music_device_id");
     public MusicDeviceRegistry(
             MusicStore store, JukeboxSettingsStore settings, BiPredicate<Player, Location> permission) {
         this(store, settings, permission, Bukkit::getWorld);
@@ -56,10 +54,7 @@ public final class MusicDeviceRegistry {
         if (l == null || !l.isChunkLoaded() || l.getBlock().getType() != Material.JUKEBOX
                 || !(l.getBlock().getState() instanceof Jukebox box))
             return null;
-        return device.id().toString().equals(
-                       box.getPersistentDataContainer().get(identity, PersistentDataType.STRING))
-                ? box
-                : null;
+        return device.id().equals(JukeboxIdentity.read(box)) ? box : null;
     }
     public boolean online(MusicDevice device) {
         return block(device) != null;
@@ -86,22 +81,15 @@ public final class MusicDeviceRegistry {
         return store.snapshot().bindings().containsKey(MusicState.key(player, target));
     }
     public CompletableFuture<MusicDevice> discover(Jukebox box) {
-        String encoded = box.getPersistentDataContainer().get(identity, PersistentDataType.STRING);
-        UUID id;
-        try {
-            id = UUID.fromString(encoded);
-        } catch (Exception invalid) {
-            id = UUID.randomUUID();
-        }
+        UUID id = JukeboxIdentity.ensure(box);
         MusicDevice existing = store.snapshot().devices().get(id);
         Location l = box.getLocation();
         if (existing != null
                 && (!existing.world().equals(l.getWorld().getUID()) || existing.x() != l.getBlockX()
                         || existing.y() != l.getBlockY() || existing.z() != l.getBlockZ())) {
-            id = UUID.randomUUID();
+            id = JukeboxIdentity.assignNew(box);
             existing = null;
         }
-        box.getPersistentDataContainer().set(identity, PersistentDataType.STRING, id.toString());
         box.update(false, false);
         boolean known = existing != null;
         MusicDevice device = existing == null

@@ -303,10 +303,9 @@ class VehicleModelDraftTest {
         var draft = new VehicleModelDraft(VehicleFixtures.definition(VehicleDefinition.Kind.PLANE));
         draft.changePart(0, "position", "2 0 0");
         draft.collider("auto", -1, null);
-        assertEquals(List.of(VehicleModel.bounds(draft.parts())), draft.validate().colliders());
+        assertTrue(draft.validate().colliders().isEmpty());
         var collider = new VehicleDefinition.Collider(VehicleVector.ZERO, new VehicleVector(0.5, 0.5, 0.5));
         draft.collider("add", -1, collider);
-        draft.remove("colliders", 0);
         assertEquals(List.of(collider), draft.validate().colliders());
     }
 

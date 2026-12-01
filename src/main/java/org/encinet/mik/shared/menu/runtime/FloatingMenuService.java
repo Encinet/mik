@@ -989,7 +989,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             if (session.synchronizeViewpoint(player)) session.spaceDirty = true;
             advancePlacement(session, player);
             if (!active(session)) return;
-            if (session.popoverOccluded && !session.occluded) synchronizePlacementVisibility(session, player);
         }
         if (session.obstructed() || session.pendingLayout != null) return;
         animate(session, player);
@@ -1471,14 +1470,30 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             session.titleSpawned = true;
             updateTitle(session, player, session.titleId, session.definition.title());
         }
-        for (Decoration decoration : session.decorations) {
-            spawnDecoration(session, player, decoration);
-        }
-        for (Button button : session.buttons) spawnButton(session, player, button);
+        reconcileElements(session, player);
         animate(session, player);
     }
 
+    private void reconcileElements(Session session, Player player) {
+        session.publishedPopoverOccluded = session.popoverOccluded;
+        for (Decoration decoration : session.decorations) {
+            boolean visible = session.layerVisible(decoration.definition.id());
+            if (visible && !decoration.spawned) spawnDecoration(session, player, decoration);
+            if (!visible && decoration.spawned) {
+                virtualEntities.destroy(player, decoration.entityId);
+                decoration.spawned = false;
+            }
+        }
+        for (Button button : session.buttons) {
+            if (!session.layerVisible(button.id)) destroyButton(player, button);
+            else if (button.spawned) synchronizeButtonParts(session, player, button);
+            else spawnButton(session, player, button);
+        }
+    }
+
     private void spawnButton(Session session, Player player, Button button) {
+        button.spawned = true;
+        if (MenuPopover.owns(button.id)) button.initializeLayout(session.layoutPose(button), session.totalTicks);
         Location center = session.position(button);
         var angles = session.orientation.compose(button.currentPose().rotation()).angles();
         float yaw = (float) angles.yaw();
@@ -1491,11 +1506,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                 nodeScale(session, button) * typography(session, button));
         Location textAt = center.clone().add(panelUp.clone().multiply(placement.textUp() - anchorDown))
                 .add(panelNormal.clone().multiply(placement.textForward()));
-        if (button.controlSurface) {
-            virtualEntities.track(player,button.surfaceId);
-            virtualEntities.spawn(player, button.surfaceId, button.surfaceUuid,
-                    VirtualMenuEntityRenderer.Kind.TEXT, center, 0, 0);
-        }
         virtualEntities.track(player,button.textId);
         virtualEntities.spawn(player, button.textId, button.textUuid,
                 VirtualMenuEntityRenderer.Kind.TEXT, textAt, 0, 0);
@@ -1508,9 +1518,23 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                     center.clone().add(panelUp.clone().multiply(placement.visualUp()))
                             .add(panelNormal.clone().multiply(placement.visualForward())), 0, 0);
         }
-        updateButton(session, player, button, initialState, 0);
-        if (button.pointerBehavior == UiPointerBehavior.OPERATE) {
+        synchronizeButtonParts(session, player, button);
+        updateButton(session, player, button, initialState, button.revealProgress);
+    }
+
+    private void synchronizeButtonParts(Session session, Player player, Button button) {
+        if (button.controlSurface != button.surfaceSpawned) {
+            if (button.controlSurface) {
+                virtualEntities.track(player,button.surfaceId);
+                virtualEntities.spawn(player,button.surfaceId,button.surfaceUuid,VirtualMenuEntityRenderer.Kind.TEXT,
+                        session.position(button),0,0);
+                button.metadata.invalidate();
+            } else virtualEntities.destroy(player,button.surfaceId);
+            button.surfaceSpawned = button.controlSurface;
+        }
+        if (button.pointerBehavior == UiPointerBehavior.OPERATE && button.interactionProxy == null) {
             var proxy = interactionProxy(player,session,button);
+            button.hitboxId = allocateEntityId(player);
             virtualEntities.spawn(player, button.hitboxId, button.hitboxUuid,
                     VirtualMenuEntityRenderer.Kind.INTERACTION,
                     proxyLocation(player,proxy), session.presentationYaw, 0);
@@ -1518,6 +1542,10 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                     (float) proxy.width(), (float) proxy.height());
             button.interactionProxy = proxy;
             targets.put(button.hitboxId, new Target(session.playerId, session.id, button.id));
+        } else if (button.pointerBehavior != UiPointerBehavior.OPERATE && button.interactionProxy != null) {
+            targets.remove(button.hitboxId);
+            virtualEntities.destroy(player,button.hitboxId);
+            button.interactionProxy = null;
         }
     }
 
@@ -1545,7 +1573,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     private void renderPopoverCatcher(Session session, Player player) {
         var geometry = session.layoutSnapshot.popover();
         var placement = session.popoverAttachment.placement();
-        if (geometry == null || placement == null) {
+        if (geometry == null || placement == null || session.popoverOccluded) {
             if (session.popoverCatcher != null) {
                 virtualEntities.destroy(player, session.popoverHitboxId);
                 targets.remove(session.popoverHitboxId);
@@ -1570,6 +1598,12 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     }
 
     private void spawnDecoration(Session session, Player player, Decoration decoration) {
+        decoration.spawned = true;
+        decoration.lastSentLocation = null;
+        if (MenuPopover.owns(decoration.definition.id())) {
+            var local = decorationPose(decoration.definition, session.layoutSnapshot, session.fieldOfView());
+            decoration.initializeLayout(session.popoverPose(local), session.totalTicks);
+        }
         if (!decoration.definition.worldAnchored() && !(decoration.definition.content() instanceof FloatingMenuDecoration.Image))
             virtualEntities.track(player,decoration.entityId);
         FloatingMenuDecoration.Content content = decoration.definition.content();
@@ -1655,20 +1689,30 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     }
 
     private static FloatingMenuPose decorationPose(FloatingMenuDecoration decoration, SceneGeometry geometry,
-                                                   FloatingMenuSpatialFrame frame, FloatingMenuFieldOfView fov, double scale) {
+                                                   FloatingMenuFieldOfView fov) {
         if (!(decoration.placement() instanceof FloatingMenuPlacement.Local local)) return null;
         return geometry.generatedDecorations().containsKey(decoration.id()) ? local.pose()
-                : FloatingMenuViewProjection.pose(frame, fov, scale, local.pose());
+                : FloatingMenuViewProjection.pose(geometry.definition().spatialFrame(), fov, geometry.layoutScale(), local.pose());
     }
 
     private void destroyButton(Player player, Button button) {
-        targets.remove(button.hitboxId);
-        List<Integer> ids = new ArrayList<>(4);
-        ids.add(button.textId);
-        if (button.controlSurface) ids.add(button.surfaceId);
-        if (!button.textOnly) ids.add(button.visualId);
-        if (button.pointerBehavior == UiPointerBehavior.OPERATE) ids.add(button.hitboxId);
+        if (!button.spawned) return;
+        var ids = new ArrayList<Integer>(4);
+        removeButtonEntities(button, ids);
         virtualEntities.destroy(player, ids.stream().mapToInt(Integer::intValue).toArray());
+    }
+
+    private void removeButtonEntities(Button button, List<Integer> ids) {
+        if (!button.spawned) return;
+        button.collectDisplays(ids);
+        if (button.interactionProxy != null) {
+            targets.remove(button.hitboxId);
+            ids.add(button.hitboxId);
+            button.interactionProxy = null;
+        }
+        button.spawned = false;
+        button.surfaceSpawned = false;
+        button.surface = null;
     }
 
     private void destroySnapshots(Player player, List<MenuVisualSnapshot> parts) {
@@ -1676,23 +1720,26 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     }
 
     private void retireButton(Session session, Player player, Button button, int liveEntities) {
-        targets.remove(button.hitboxId);
-        if (button.pointerBehavior == UiPointerBehavior.OPERATE) virtualEntities.destroy(player,button.hitboxId);
-        var ids = new ArrayList<Integer>();
-        ids.add(button.textId);
-        if (button.controlSurface) ids.add(button.surfaceId);
-        if (!button.textOnly) ids.add(button.visualId);
-        var parts = virtualEntities.detach(player,ids.stream().mapToInt(Integer::intValue).toArray());
+        if (!button.spawned) return;
+        if (button.interactionProxy != null) {
+            targets.remove(button.hitboxId);
+            virtualEntities.destroy(player,button.hitboxId);
+        }
+        var ids = new ArrayList<Integer>(3);
+        button.collectDisplays(ids);
+        int[] displays = ids.stream().mapToInt(Integer::intValue).toArray();
+        var parts = virtualEntities.detach(player,displays);
         var surface = button.surface;
         if (surface != null) surface = new MenuSurfaceAttachment.Surface(surface.center(),surface.rotation(),surface.size(),surface.scale(),
                 FloatingMenuNodeGeometry.surfaceDepth(button.style, button.modelSize));
         if (session.preferences.reducedMotion() || !session.visualsSpawned || session.state != FloatingMenuState.ACTIVE
                 || !session.exits.retain(parts,surface,session.totalTicks,session.animation.closingTicks(),liveEntities)) {
-            virtualEntities.destroy(player,ids.stream().mapToInt(Integer::intValue).toArray());
+            virtualEntities.destroy(player,displays);
         }
     }
 
     private void retireDecoration(Session session, Player player, Decoration decoration, int liveEntities) {
+        if (!decoration.spawned) return;
         var parts = virtualEntities.detach(player,decoration.entityId);
         var pose = FloatingMenuPose.transformed(decoration.renderedPose.point(),session.orientation.inverse().compose(decoration.visualRotation),decoration.renderedPose.scale());
         var local = decoration.definition.worldAnchored() ? null : FloatingMenuAnchorResolver.decorationSurface(
@@ -1785,7 +1832,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         // Capture the logical group's frame. Movement must also work for content with no visual plane,
         // and must not adopt the orientation of an arbitrary folded child panel.
         var projection = new ComponentSceneProjector(session.definition,session.layoutSnapshot.frame(),
-                session.preferences.fieldOfView(),session.preferences.layout().factor());
+                session.preferences.fieldOfView(),session.layoutSnapshot.layoutScale());
         var pose = projection.project(group.path(),group.x(),group.y(),group.size());
         var surface = session.worldSurface(new FloatingMenuAnchorResolver.Surface(pose,
                 new FloatingMenuSize(group.size().width()*UiSceneContent.WORLD_PER_UI,
@@ -1825,7 +1872,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             return;
         }
         var geometry = move.base().reposition(MenuWindowDrag.frame(move.base().frame(),move.path(),transform),
-                selected.typographyFactor(),selected.fieldOfView(),selected.layout().factor(),selected.theme());
+                selected.typographyFactor(),selected.fieldOfView(),selected.theme());
         update(session, player, session.authored, session.mount, geometry, position);
     }
 
@@ -1884,10 +1931,11 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         }
         if (session.state == FloatingMenuState.CLOSING || session.state == FloatingMenuState.CLOSED) return;
         FloatingMenuPreferences selected = preferences(player);
+        boolean free = windowPosition != null || session.workspace != null && session.workspace.hasMovedWindows();
         var prepared = mounted == null ? null : MenuWorldPresentation.prepare(session.presentation,mounted.surface(),requested,
                 selected.typographyFactor(),selected.theme(),worldPanels.availableEntities(session));
         SceneGeometry nextLayout = projected != null ? projected : prepared != null ? prepared.geometry()
-                : session.presentation.measure(requested, selected,
+                : session.presentation.measure(requested, selected, free,
                 (content, frame) -> {
                     if (session.popoverPanel == null) return content;
                     var composed = session.popoverPanel.compose(content, frame, session.workspace == null ? null : session.workspace.sourceScope(session.popoverOwner == null ? session.id : session.popoverOwner));
@@ -1896,8 +1944,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                 });
         var definition = nextLayout.definition();
         if (mounted == null) {
-            var next = session.presentation.placement(nextLayout, selected,
-                    windowPosition != null || session.workspace != null && session.workspace.hasMovedWindows());
+            var next = session.presentation.placement(nextLayout, selected, free);
             if (!next.sameTarget(session.placement)) {
                 var pending = session.pendingLayout;
                 boolean sameTarget = pending != null && next.sameTarget(pending.placement());
@@ -1965,19 +2012,15 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         session.exits.trim(liveEntities,parts -> destroySnapshots(player,parts));
         for (Button button : session.buttons) previous.put(button.id, button);
         List<Button> nextButtons = new ArrayList<>();
-        List<Button> buttonsToSpawn = new ArrayList<>();
         int index = 0;
         for (MenuScene.Entry entry : definition.entries().values()) {
             Button button = previous.remove(entry.id());
-            if (button == null || button.style != entry.style() || !button.modelSize.equals(entry.modelSize())
-                    || button.pointerBehavior != entry.pointerBehavior()
-                    || button.controlSurface != controlSurface(nextLayout, entry)) {
+            if (button == null || button.style != entry.style() || !button.modelSize.equals(entry.modelSize())) {
                 if (button != null) destroyButton(player, button);
                 button = new Button(player, entry, index, nextLayout);
                 button.appearProgress = session.state == FloatingMenuState.ACTIVE ? 0.0 : 1.0;
                 button.appear.snap(button.appearProgress, session.totalTicks);
-                buttonsToSpawn.add(button);
-            }
+            } else button.update(entry, nextLayout);
             button.index = index++;
             nextButtons.add(button);
         }
@@ -1988,22 +2031,20 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             previousDecorations.put(decoration.definition.id(), decoration);
         }
         List<Decoration> nextDecorations = new ArrayList<>();
-        List<Decoration> decorationsToSpawn = new ArrayList<>();
         for (FloatingMenuDecoration definitionDecoration : nextLayout.decorations(definition).values()) {
             Decoration decoration = previousDecorations.remove(definitionDecoration.id());
             if (decoration != null
                     && decorationKind(decoration.definition.content())
                     != decorationKind(definitionDecoration.content())) {
-                virtualEntities.destroy(player, decoration.entityId);
+                if (decoration.spawned) virtualEntities.destroy(player, decoration.entityId);
                 decoration = null;
             }
             if (decoration == null) {
-                decoration = new Decoration(player, definitionDecoration, decorationPose(definitionDecoration, nextLayout, definition.spatialFrame(), mounted == null ? selected.fieldOfView() : FloatingMenuFieldOfView.DEFAULT, mounted == null ? selected.layout().factor() : 1), session.totalTicks);
+                decoration = new Decoration(player, definitionDecoration, decorationPose(definitionDecoration, nextLayout, mounted == null ? selected.fieldOfView() : FloatingMenuFieldOfView.DEFAULT), session.totalTicks);
                 decoration.appearProgress = session.state == FloatingMenuState.ACTIVE ? 0.0 : 1.0;
                 decoration.appear.snap(decoration.appearProgress, session.totalTicks);
-                decorationsToSpawn.add(decoration);
             } else {
-                decoration.updateDefinition(definitionDecoration, decorationPose(definitionDecoration, nextLayout, definition.spatialFrame(), mounted == null ? selected.fieldOfView() : FloatingMenuFieldOfView.DEFAULT, mounted == null ? selected.layout().factor() : 1), session.totalTicks);
+                decoration.updateDefinition(definitionDecoration, decorationPose(definitionDecoration, nextLayout, mounted == null ? selected.fieldOfView() : FloatingMenuFieldOfView.DEFAULT), session.totalTicks);
             }
             nextDecorations.add(decoration);
         }
@@ -2030,7 +2071,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         if (verified != null) session.applyAnchor(verified, definition, nextLayout);
         else if (!session.occluded) session.updateInteractionFraming(definition, nextLayout);
         session.prepareLayout();
-        applyMotionFallback(session, player);
         session.actions = definition.entries().entrySet().stream().collect(
                 java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey,
                         value -> value.getValue().triggers()));
@@ -2044,7 +2084,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         if (pressedEntry == null || pressedEntry.pointerBehavior() != UiPointerBehavior.OPERATE) session.clearPressFeedback();
         session.layoutDirty = true;
         if (session.obstructed() || !session.visualsSpawned) {
-            refresh(session, player);
             synchronizePlacementVisibility(session, player);
         } else {
             // Reconcile the complete set first, then spawn additions. Axiom's payload
@@ -2055,14 +2094,11 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                         VirtualMenuEntityRenderer.Kind.TEXT, session.origin, 0);
                 session.titleSpawned = true;
             }
-            for (Decoration decoration : decorationsToSpawn) {
-                spawnDecoration(session, player, decoration);
-            }
-            for (Button button : buttonsToSpawn) spawnButton(session, player, button);
+            reconcileElements(session, player);
             if (session.titleSpawned) {
                 updateTitle(session, player, session.titleId, definition.title());
             }
-            refresh(session, player);
+            animate(session, player);
         }
         if (!active(session) || session.layoutSnapshot != nextLayout) return;
         if (retiredPopover != null && session.popoverPanel == retiredPopover) disposePopoverPanel(session);
@@ -2080,37 +2116,15 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     }
 
     private void refresh(Session session, Player player) {
+        if (session.obstructed() || !session.visualsSpawned) return;
         for (Button button : session.buttons) {
-            MenuScene.Entry entry = session.definition.entries().get(button.id);
-            if (entry == null) continue;
-            ItemStack item = entry.item();
-            boolean nextBlock = entry.style() == FloatingMenuElementStyle.BLOCK;
-            boolean changedKind = nextBlock != button.block;
-            button.item = item;
-            button.block = nextBlock;
-            button.label = session.layoutSnapshot.labels().get(button.id);
-            button.measurement = session.layoutSnapshot.measurements().get(button.id);
-
-            button.alignment = entry.alignment();
-            button.selected = entry.selected();
-            button.enabled = entry.enabled();
-            button.keepAccessible = entry.keepAccessible();
-
-            if (session.obstructed() || !session.visualsSpawned) continue;
-            if (!button.textOnly && changedKind) {
-                virtualEntities.destroy(player, button.visualId);
-                virtualEntities.spawn(player, button.visualId, button.visualUuid,
-                        button.block ? VirtualMenuEntityRenderer.Kind.BLOCK
-                                : VirtualMenuEntityRenderer.Kind.ITEM,
-                        session.position(button), 0, 0);
-            }
+            if (!button.spawned) continue;
             FloatingMenuElementState visual = elementState(session, button);
             updateButton(session, player, button, visual, button.revealProgress);
             if (button.pointerBehavior == UiPointerBehavior.OPERATE) updateInteractionProxy(session,player,button);
         }
-        if (session.obstructed() || !session.visualsSpawned) return;
         for (Decoration decoration : session.decorations) {
-            if (decoration.metadata.needsUpdate(decorationContext(session, decoration))) {
+            if (decoration.spawned && decoration.metadata.needsUpdate(decorationContext(session, decoration))) {
                 updateDecoration(session, player, decoration);
             }
         }
@@ -2192,7 +2206,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                 if (wasHidden || session.occluded || session.anchorMoved || session.popoverOccluded) {
                     session.layoutDirty = true;
                     session.prepareLayoutMotion();
-                    applyMotionFallback(session, player);
                     synchronizePlacementVisibility(session, player);
                     if (!active(session)) return;
                     if (session.visualsSpawned && session.titleSpawned) updateTitle(session, player, session.titleId, session.definition.title());
@@ -2231,10 +2244,8 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
     }
 
     private void animate(Session session, Player player) {
-        if (!session.visualsSpawned) return;
+        if (session.obstructed() || !session.visualsSpawned) return;
         session.prepareLayoutMotion();
-        applyMotionFallback(session, player);
-        if (session.occluded || !session.visualsSpawned) { synchronizePlacementVisibility(session, player); return; }
         boolean imageSupport = axiomImages.supported(player);
         if (session.imageSupport != imageSupport) {
             session.imageSupport = imageSupport;
@@ -2244,13 +2255,17 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         double sceneProgress = session.reveal.value(session.totalTicks);
         boolean layoutAnimation = session.state != FloatingMenuState.ACTIVE || session.layoutDirty;
         boolean anchorMotion = session.anchorMoved;
-        if (!MenuFrameSampling.publish(session.buttons, button -> MenuPopover.owns(button.id),
+        MenuFrameSampling.publish(session.buttons, button -> MenuPopover.owns(button.id),
                 button -> sampleButton(session, button, sceneProgress),
-                () -> { session.preparePopover(); return !session.obstructed(); },
-                button -> renderButton(session, player, button, layoutAnimation, anchorMotion))) {
-            applyPlacementVisibility(session, player);
-            return;
-        }
+                () -> {
+                    session.preparePopover();
+                    if (session.publishedPopoverOccluded != session.popoverOccluded) {
+                        axiomGizmos.synchronize(player, session.id, session.virtualEntityUuids());
+                        reconcileElements(session, player);
+                    }
+                    return !session.popoverOccluded;
+                },
+                button -> renderButton(session, player, button, layoutAnimation, anchorMotion));
         session.layoutDirty = false;
         session.anchorMoved = false;
         renderExits(session,player);
@@ -2260,9 +2275,10 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         MenuWorldOverlayMask worldLabels = session.decorations.stream().anyMatch(decoration -> decoration.definition.worldAnchored()
                 && decoration.definition.content() instanceof FloatingMenuDecoration.Text) ? worldOverlayMask(session,player) : null;
         for (Decoration decoration : session.decorations) {
+            if (!decoration.spawned) continue;
             if (decoration.definition.placement() instanceof FloatingMenuPlacement.Local) {
                 FloatingMenuPose projected = decorationPose(decoration.definition, session.layoutSnapshot,
-                        session.definition.spatialFrame(), session.fieldOfView(), session.layoutScale());
+                        session.fieldOfView());
                 if (MenuPopover.owns(decoration.definition.id())) projected = session.popoverPose(projected);
                 if (session.directLayout(decoration)) {
                     decoration.initializeLayout(projected, session.totalTicks);
@@ -2508,7 +2524,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         Button next = session.button(pointed);
         session.pointedId = pointed;
         session.layoutDirty = true;
-        if (previous != null && !session.pressFeedback.pressed(previous.id)) {
+        if (previous != null && previous.spawned && !session.pressFeedback.pressed(previous.id)) {
             FloatingMenuElementState previousState = elementState(session, previous);
             updateButton(session, player, previous, previousState, previous.revealProgress);
         }
@@ -2579,7 +2595,8 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
 
     private static boolean inputVisible(Session session, Button button) {
         var style = session.layoutSnapshot.styles().get(button.id);
-        return button.surface != null && FloatingMenuMotion.inputReady(button.revealProgress, style == null ? 1 : style.contentAlpha());
+        return button.spawned && session.layerVisible(button.id) && button.surface != null
+                && FloatingMenuMotion.inputReady(button.revealProgress, style == null ? 1 : style.contentAlpha());
     }
 
     private static FloatingMenuSize interactionSize(Button button, Session session) {
@@ -2649,14 +2666,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         shutdown.finish("menu session " + session.id);
     }
 
-    /** Recreate an unsafe visual path at its verified target before any new metadata is published. */
-    private void applyMotionFallback(Session session, Player player) {
-        if (!session.layoutMotionReset) return;
-        session.layoutMotionReset = false;
-        tooltips.clear(session.playerId);
-        despawnVisuals(session, player);
-    }
-
     /** Occlusion hides presentation only; navigation, drafts and pending business operations remain owned by the session. */
     private void synchronizePlacementVisibility(Session session, Player player) {
         session.preparePopover();
@@ -2693,18 +2702,14 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         if (session.titleSpawned) ids.add(session.titleId);
         if (session.popoverCatcher != null) ids.add(session.popoverHitboxId);
         targets.remove(session.popoverHitboxId);
-        for (Decoration decoration : session.decorations) ids.add(decoration.entityId);
-        for (Button button : session.buttons) {
-            targets.remove(button.hitboxId);
-            ids.add(button.textId);
-            if (button.controlSurface) ids.add(button.surfaceId);
-            if (!button.textOnly) ids.add(button.visualId);
-            if (button.pointerBehavior == UiPointerBehavior.OPERATE) ids.add(button.hitboxId);
+        for (Decoration decoration : session.decorations) {
+            if (decoration.spawned) ids.add(decoration.entityId);
+            decoration.spawned = false;
         }
+        for (Button button : session.buttons) removeButtonEntities(button, ids);
         int[] entityIds = ids.stream().mapToInt(Integer::intValue).toArray();
         session.titleSpawned = false;
         session.popoverCatcher = null;
-        for (Button button : session.buttons) button.surface = null;
         shutdown.attempt("menu entity cache",() -> virtualEntities.forget(session.playerId,entityIds));
         if (player != null && player.isOnline()) {
             // Remove client entities before dropping their editor exclusions.
@@ -3242,16 +3247,18 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private int index;
         private final int textId;
         private final int visualId;
-        private final int hitboxId;
+        private int hitboxId;
         private final int surfaceId;
         private final UUID textUuid = UUID.randomUUID();
         private final UUID visualUuid = UUID.randomUUID();
         private final UUID hitboxUuid = UUID.randomUUID();
         private final UUID surfaceUuid = UUID.randomUUID();
-        private boolean block;
+        private final boolean block;
         private final boolean textOnly;
-        private final UiPointerBehavior pointerBehavior;
-        private final boolean controlSurface;
+        private UiPointerBehavior pointerBehavior;
+        private boolean controlSurface;
+        private boolean spawned;
+        private boolean surfaceSpawned;
         private final FloatingMenuElementStyle style;
         private final UiLength modelSize;
         private ItemStack item;
@@ -3284,13 +3291,22 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
 
             this.textId = allocateEntityId(player);
             this.visualId = allocateEntityId(player);
-            this.hitboxId = allocateEntityId(player);
             this.surfaceId = allocateEntityId(player);
-            this.item = entry.item();
             this.style = entry.style();
             this.modelSize = entry.modelSize();
             this.block = style == FloatingMenuElementStyle.BLOCK;
             this.textOnly = style == FloatingMenuElementStyle.TEXT;
+            update(entry, geometry);
+        }
+
+        private void collectDisplays(List<Integer> ids) {
+            ids.add(textId);
+            if (surfaceSpawned) ids.add(surfaceId);
+            if (!textOnly) ids.add(visualId);
+        }
+
+        private void update(MenuScene.Entry entry, SceneGeometry geometry) {
+            this.item = entry.item();
             this.pointerBehavior = entry.pointerBehavior();
             this.controlSurface = controlSurface(geometry, entry);
             this.label = geometry.labels().get(entry.id());
@@ -3299,7 +3315,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             this.selected = entry.selected();
             this.enabled = entry.enabled();
             this.keepAccessible = entry.keepAccessible();
-
         }
 
         private void initializeLayout(FloatingMenuPose pose, long tick) {
@@ -3329,6 +3344,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
 
     private static final class Decoration {
         private FloatingMenuDecoration definition;
+        private boolean spawned;
         private final int entityId;
         private final UUID uuid = UUID.randomUUID();
         private final double phaseOffset;
@@ -3488,10 +3504,11 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private Map<UiKey, MenuSharedElements.Source> sharedSources = Map.of();
         private boolean occluded;
         private boolean popoverOccluded;
+        private boolean publishedPopoverOccluded;
         private final MenuLayoutMotion layoutMotion = new MenuLayoutMotion();
         private final MenuWindowObserver windows = new MenuWindowObserver();
-        private boolean layoutMotionReset;
-        private boolean obstructed() { return occluded || popoverOccluded || hostPaused || workspace != null && workspace.paused(); }
+        private boolean obstructed() { return occluded || hostPaused || workspace != null && workspace.paused(); }
+        private boolean layerVisible(String id) { return !popoverOccluded || !MenuPopover.owns(id); }
         private boolean visualsSpawned;
         private boolean presented;
         private long lastHoverSoundAt;
@@ -3499,7 +3516,6 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private FloatingMenuCloseReason closeReason;
 
         private FloatingMenuFieldOfView fieldOfView() { return mount == null ? preferences.fieldOfView() : FloatingMenuFieldOfView.DEFAULT; }
-        private double layoutScale() { return mount == null ? preferences.layout().factor() : 1; }
 
         @Override public UUID id() { return id; }
         @Override public UUID viewerId() { return playerId; }
@@ -3741,7 +3757,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                                       MenuInputGate inputGate, MenuSpaceRefits refits) {
             double textScale = preferences.typographyFactor();
             MenuAnchorView view = MenuAnchorView.capture(player, requested);
-            var prepared = mount == null ? new MenuPresentation.Frame(presentation.measure(requested, preferences, (scene, _) -> scene), Optional.empty())
+            var prepared = mount == null ? new MenuPresentation.Frame(presentation.measure(requested, preferences, false, (scene, _) -> scene), Optional.empty())
                     : MenuWorldPresentation.prepare(presentation,mount.surface(),requested,textScale,preferences.theme(),MenuEntityBudget.LIMIT);
             SceneGeometry layoutSnapshot = prepared.geometry();
             MenuScene definition = layoutSnapshot.definition();
@@ -3758,8 +3774,8 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                 if (entry.enabled() && entry.focusAction() != null) focusActions.put(entry.id(), entry.focusAction());
             }
             for (FloatingMenuDecoration decoration : layoutSnapshot.decorations(definition).values()) {
-                decorations.add(new Decoration(player, decoration, decorationPose(decoration, layoutSnapshot, definition.spatialFrame(),
-                        mount == null ? preferences.fieldOfView() : FloatingMenuFieldOfView.DEFAULT, mount == null ? preferences.layout().factor() : 1), 0));
+                decorations.add(new Decoration(player, decoration, decorationPose(decoration, layoutSnapshot,
+                        mount == null ? preferences.fieldOfView() : FloatingMenuFieldOfView.DEFAULT), 0));
             }
             return new Session(player, buttons, decorations, id, actions,
                     focusActions,
@@ -3782,7 +3798,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
 
         private List<MenuSurfaceAttachment.Surface> tooltipSurfaces() {
             var result = new ArrayList<>(baseTooltipSurfaces());
-            if (layoutSnapshot.popover() != null) for (var surface : layoutSnapshot.popover().content().bounds().surfaces())
+            if (!popoverOccluded && layoutSnapshot.popover() != null) for (var surface : layoutSnapshot.popover().content().bounds().surfaces())
                 result.add(worldSurface(new FloatingMenuAnchorResolver.Surface(popoverPose(surface.pose()), surface.size(), surface.depth())));
             return List.copyOf(result);
         }
@@ -3840,7 +3856,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             }
             for (Decoration decoration : decorations) {
                 if (decoration.definition.placement() instanceof FloatingMenuPlacement.Local && directLayout(decoration)) {
-                    var pose = decorationPose(decoration.definition, layoutSnapshot, definition.spatialFrame(), fieldOfView(), layoutScale());
+                    var pose = decorationPose(decoration.definition, layoutSnapshot, fieldOfView());
                     decoration.initializeLayout(MenuPopover.owns(decoration.definition.id()) ? popoverPose(pose) : pose, totalTicks);
                 }
             }
@@ -3874,12 +3890,11 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             }
             for (var decoration : decorations) if (decoration.definition.placement() instanceof FloatingMenuPlacement.Local
                     && !MenuPopover.owns(decoration.definition.id())) {
-                var target = decorationPose(decoration.definition, layoutSnapshot, definition.spatialFrame(), fieldOfView(), layoutScale());
+                var target = decorationPose(decoration.definition, layoutSnapshot, fieldOfView());
                 changed |= !decoration.renderedPose.equals(target);
                 decoration.initializeLayout(target, totalTicks);
             }
             layoutDirty |= changed;
-            layoutMotionReset |= changed && visualsSpawned;
         }
 
         private List<MenuLayoutMotion.Move> layoutMoves() {
@@ -3893,7 +3908,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                         FloatingMenuNodeGeometry.surfaceDepth(button.style, button.modelSize), path);
             }
             for (var decoration : decorations) if (decoration.definition.placement() instanceof FloatingMenuPlacement.Local && !directLayout(decoration)) {
-                var target = decorationPose(decoration.definition, layoutSnapshot, definition.spatialFrame(), fieldOfView(), layoutScale());
+                var target = decorationPose(decoration.definition, layoutSnapshot, fieldOfView());
                 var surface = FloatingMenuAnchorResolver.decorationSurface(decoration.definition, target, preferences.typographyFactor());
                 appendMoves(moves, decoration.layoutTransition, decoration.renderedPose, target, surface.size(), surface.depth(), MenuPoseTransition.Path.LINEAR);
             }
@@ -3951,7 +3966,8 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             popoverAttachment.update(eye, source.id, surface,
                     new FloatingMenuSize(size.width() * spatialScale, size.height() * spatialScale), preferences.fieldOfView(), baseTooltipSurfaces(),
                     totalTicks / 8, (attachment, readingScale) -> size.width() == 0 || size.height() == 0 ? 1
-                            : fitPopover(eye, new PopoverTarget(MenuSurfaceAttachment.point(eye.toVector()), attachment, bounds, spatialScale * readingScale)));
+                            : fitPopover(eye, new PopoverTarget(MenuSurfaceAttachment.point(eye.toVector()), attachment, bounds,
+                                    spatialScale * geometry.relativeScale() * readingScale)));
             popoverOccluded = popoverAttachment.blocked();
         }
 
@@ -3993,7 +4009,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private FloatingMenuPose popoverPose(FloatingMenuPose local) {
             var placement = popoverAttachment.placement();
             if (placement == null) return local;
-            double scale = popoverAttachment.readingScale();
+            double scale = layoutSnapshot.popover().relativeScale() * popoverAttachment.readingScale();
             var offset = new UiVector3(local.right(), local.up(), local.forward()).multiply(spatialScale * scale);
             Vector delta = MenuSurfaceAttachment.vector(placement.center().add(placement.rotation().apply(offset))).subtract(origin.toVector());
             var point = new FloatingMenuPoint(delta.dot(right) / spatialScale, delta.dot(up) / spatialScale, -delta.dot(forward) / spatialScale);
@@ -4004,7 +4020,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private Optional<FloatingMenuSurfaceGeometry.Hit> popoverHit(Location eye) {
             var geometry = layoutSnapshot.popover();
             var placed = popoverAttachment.placement();
-            if (geometry == null || placed == null) return Optional.empty();
+            if (geometry == null || placed == null || popoverOccluded) return Optional.empty();
             var angles = placed.rotation().angles();
             var size = geometry.size();
             double scale = spatialScale * popoverAttachment.readingScale();
@@ -4034,10 +4050,11 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         private Set<UUID> virtualEntityUuids() {
             Set<UUID> ids = new LinkedHashSet<>();
             ids.addAll(exits.uuids());
-            ids.add(popoverHitboxUuid);
+            if (layoutSnapshot.popover() != null && !popoverOccluded) ids.add(popoverHitboxUuid);
             if (definition.titleVisible()) ids.add(titleUuid);
-            for (Decoration decoration : decorations) ids.add(decoration.uuid);
+            for (Decoration decoration : decorations) if (layerVisible(decoration.definition.id())) ids.add(decoration.uuid);
             for (Button button : buttons) {
+                if (!layerVisible(button.id)) continue;
                 ids.add(button.textUuid);
                 if (button.controlSurface) ids.add(button.surfaceUuid);
                 if (!button.textOnly) ids.add(button.visualUuid);

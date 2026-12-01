@@ -51,8 +51,8 @@ class VehicleEditorSceneTest {
         assertTrue(handle(size, "adjust:2:-1").point().coordinateZ() < box.center().coordinateZ() - box.halfSize().coordinateZ());
         var facing = VehicleEditorScene.create(draft, Facing.INSTANCE, true, .1);
         assertTrue(handle(facing, "front").point().coordinateZ() > 2);
-        assertTrue(handle(facing, "front-choice:1").point().coordinateX() < -1);
-        assertEquals(new VehicleEditorScene.Face(3), handle(facing, "front-choice:3").action());
+        assertTrue(handle(facing, "front-choice:right").point().coordinateX() < -1);
+        assertEquals(new VehicleEditorScene.Face(3), handle(facing, "front-choice:left").action());
         assertFalse(facing.handles().stream().anyMatch(handle -> handle.action() instanceof VehicleEditorScene.Adjust));
     }
 

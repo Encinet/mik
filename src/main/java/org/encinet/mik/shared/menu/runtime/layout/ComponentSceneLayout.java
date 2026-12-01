@@ -44,6 +44,10 @@ public final class ComponentSceneLayout {
 
     public static Result measure(MenuScene scene, double typography, FloatingMenuFieldOfView fov, double scale,
                           UiThemeColors theme, MenuTextMeasurementCache cache, UiSize viewport) {
+        return project(scene, measureFrame(scene, typography, cache, viewport), typography, fov, scale, theme, Map.of());
+    }
+
+    static UiFrame measureFrame(MenuScene scene, double typography, MenuTextMeasurementCache cache, UiSize viewport) {
         var constraints = UiConstraints.bounded(viewport.width(), viewport.height());
         var documentMeasurements = cache == null ? new MenuTextMeasurementCache() : cache;
         var measurer = new UiCompiler.ElementMeasurer() {
@@ -73,8 +77,7 @@ public final class ComponentSceneLayout {
                                         () -> measureElement(scene, node, constraints, typography));
                     }
                 };
-        UiFrame frame = UiCompiler.compile(scene.content(), constraints, measurer);
-        return project(scene,frame,typography,fov,scale,theme,Map.of());
+        return UiCompiler.compile(scene.content(), constraints, measurer);
     }
 
     /** Reuses a measured page when only a window's rigid transform changes. */

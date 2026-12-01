@@ -713,11 +713,11 @@ async fn script_collection_and_concurrent_discovery_share_persisted_keys_not_tit
     let from_keys = domain
         .service
         .identities
-        .by_keys(keys.to_vec())
+        .summaries_by_key(Vec::from(keys), |key| key)
         .await
         .unwrap()
         .into_iter()
-        .map(|row| row.id.to_string())
+        .map(|(_, row)| row.unwrap().id.to_string())
         .collect::<Vec<_>>();
     assert_eq!(ordered, from_keys);
     ordered.sort();
@@ -931,6 +931,33 @@ async fn fallback_tracks(domain: &Domain) -> (String, String) {
             .clone()
     };
     (id("Fixture first"), id("Fixture second"))
+}
+
+#[tokio::test]
+async fn ready_snapshots_are_shared_until_the_cache_changes() {
+    let (domain, upstream) = fallback_fixture(None).await;
+    let cache = domain.service.media.as_ref().unwrap();
+    let empty = cache.ready().await;
+    let (first, _) = fallback_tracks(&domain).await;
+    let prepared = domain.service.prepare_track(&first).await.unwrap();
+    let ready = cache.ready().await;
+    assert!(empty.tracks.is_empty());
+    assert!(Arc::ptr_eq(&ready, &cache.ready().await));
+    assert_ne!(empty.revision, ready.revision);
+    let key = ready.tracks.iter().next().unwrap();
+    let version = super::version(&prepared.version).unwrap();
+    assert!(
+        cache
+            .report_corrupt((**key).clone(), version)
+            .await
+            .unwrap()
+    );
+    let removed = cache.ready().await;
+    assert!(removed.tracks.is_empty());
+    assert_ne!(removed.revision, ready.revision);
+    assert_eq!(ready.tracks.len(), 1);
+    domain.close().await;
+    upstream.abort();
 }
 
 #[tokio::test]

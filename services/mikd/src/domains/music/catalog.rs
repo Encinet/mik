@@ -4,7 +4,8 @@ use super::{
     identity::IdentityStore,
     invalid,
     library::Library,
-    track::{TrackId, TrackRecord, TrackRef, search_rank, status},
+    media::ReadyTracks,
+    track::{TrackId, TrackRecord, search_rank, status},
 };
 use mik_protocol::music::{
     MusicCatalogPage, MusicCatalogQuery, MusicCollectionPage, MusicCollectionQuery, MusicTrackData,
@@ -14,9 +15,9 @@ use mik_protocol::music::{
     music_track_data::{Availability, State},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     io,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -25,6 +26,7 @@ const PAGE: usize = 24; // normalized fields guarantee this page is <128 KiB eve
 const RESULTS: usize = 384;
 const SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const CURSORS: usize = 32;
+const CURSOR_BYTES: usize = 8 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(120);
 
 #[derive(PartialEq, Eq)]
@@ -39,30 +41,69 @@ enum Row {
 }
 
 struct Snapshot {
-    rows: Vec<Row>,
+    rows: VecDeque<Row>,
     title: String,
     partial: bool,
 }
 
 enum Position {
     Browse {
-        revision: (Uuid, u64),
-        ready: Vec<(TrackRef, Uuid)>,
+        revision: (Uuid, u64, Uuid),
         after: String,
     },
     Snapshot(Snapshot),
+}
+
+impl Position {
+    fn retained_bytes(&self) -> usize {
+        let snapshot = match self {
+            Self::Browse { after, .. } => return after.capacity(),
+            Self::Snapshot(snapshot) => snapshot,
+        };
+        snapshot.title.capacity()
+            + snapshot.rows.capacity() * size_of::<Row>()
+            + snapshot
+                .rows
+                .iter()
+                .map(|row| match row {
+                    Row::Known(track) => {
+                        track.track_id.capacity()
+                            + track.title.capacity()
+                            + track.artist.capacity()
+                            + track.album.capacity()
+                            + track.original_author.as_ref().map_or(0, String::capacity)
+                    }
+                    Row::Discovered(track) => {
+                        track.key.platform.capacity()
+                            + track.key.id.capacity()
+                            + track.provider.capacity()
+                            + track.info_json.capacity()
+                            + track.title.capacity()
+                            + track.artist.capacity()
+                            + track.album.capacity()
+                    }
+                })
+                .sum::<usize>()
+    }
 }
 
 struct Cursor {
     query: Query,
     position: Position,
     expires: Instant,
+    bytes: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Cursors(Mutex<HashMap<Uuid, Cursor>>);
 
 impl Cursors {
+    pub(super) fn prune_expired(&self, now: Instant) {
+        if let Ok(mut cursors) = self.0.lock() {
+            cursors.retain(|_, entry| entry.expires > now);
+        }
+    }
+
     fn take(&self, token: &[u8], query: &Query) -> io::Result<Option<Cursor>> {
         if token.is_empty() {
             return Ok(None);
@@ -72,26 +113,38 @@ impl Cursors {
             .0
             .lock()
             .map_err(|_| io::Error::other("music state lock unavailable"))?;
-        cursors.retain(|_, entry| entry.expires > Instant::now());
-        if !cursors.get(&id).is_some_and(|entry| entry.query == *query) {
+        if !cursors
+            .get(&id)
+            .is_some_and(|entry| entry.query == *query && entry.expires > Instant::now())
+        {
             return Err(failure(Code::CursorExpired));
         }
         Ok(cursors.remove(&id))
     }
 
     fn save(&self, query: Query, position: Position, expires: Instant) -> io::Result<Vec<u8>> {
+        let bytes = position.retained_bytes()
+            + match &query {
+                Query::List(text, _) | Query::Collection(text) => text.capacity(),
+            };
+        if bytes > CURSOR_BYTES {
+            return Err(failure(Code::Busy));
+        }
         let mut cursors = self
             .0
             .lock()
             .map_err(|_| io::Error::other("music state lock unavailable"))?;
-        cursors.retain(|_, entry| entry.expires > Instant::now());
-        if cursors.len() == CURSORS
-            && let Some(oldest) = cursors
+        let mut total = bytes + cursors.values().map(|entry| entry.bytes).sum::<usize>();
+        while cursors.len() >= CURSORS || total > CURSOR_BYTES {
+            let Some((oldest, size)) = cursors
                 .iter()
                 .min_by_key(|(_, entry)| entry.expires)
-                .map(|(id, _)| *id)
-        {
+                .map(|(id, entry)| (*id, entry.bytes))
+            else {
+                break;
+            };
             cursors.remove(&oldest);
+            total -= size;
         }
         let id = Uuid::new_v4();
         cursors.insert(
@@ -100,6 +153,7 @@ impl Cursors {
                 query,
                 position,
                 expires,
+                bytes,
             },
         );
         Ok(id.as_bytes().to_vec())
@@ -115,13 +169,11 @@ pub(super) struct Catalog<'a> {
 }
 
 impl Catalog<'_> {
-    async fn ready(&self) -> Vec<(TrackRef, Uuid)> {
-        let Some(media) = self.media else {
-            return Vec::new();
-        };
-        let mut ready = media.ready().await;
-        ready.sort_unstable();
-        ready
+    async fn ready(&self) -> Arc<ReadyTracks> {
+        match self.media {
+            Some(media) => media.ready().await,
+            None => Arc::default(),
+        }
     }
 
     pub async fn list(&self, request: MusicCatalogQuery) -> io::Result<MusicCatalogPage> {
@@ -138,30 +190,18 @@ impl Catalog<'_> {
         let position = cursor.map(|cursor| cursor.position);
         if keyword.is_empty() {
             let ready = self.ready().await;
-            let after = match &position {
-                Some(Position::Browse { after, .. }) => after.as_str(),
-                _ => "",
+            let (after, previous) = match position {
+                Some(Position::Browse { revision, after }) => (after, Some(revision)),
+                _ => (String::new(), None),
             };
-            let (revision, mut tracks) = self.library.browse(after, PAGE + 1)?;
-            let revision = (revision, self.identities.revision());
-            if let Some(Position::Browse {
-                revision: old,
-                ready: old_ready,
-                ..
-            }) = &position
-                && (*old != revision || *old_ready != ready)
-            {
+            let (local, mut tracks) = self.library.browse(&after, PAGE + 1)?;
+            let identities = self.identities.revision();
+            let revision = (local, identities, ready.revision);
+            if previous.is_some_and(|old| old != revision) {
                 return Err(failure(Code::CursorExpired));
             }
-            let mut remote = self
-                .identities
-                .ready_page(
-                    ready.iter().map(|(key, _)| key.clone()).collect(),
-                    after.to_owned(),
-                    PAGE + 1,
-                )
-                .await?;
-            if revision != (self.library.revision()?, self.identities.revision()) {
+            let mut remote = self.identities.ready_page(ready, after, PAGE + 1).await?;
+            if local != self.library.revision()? || identities != self.identities.revision() {
                 return Err(failure(Code::CursorExpired));
             }
             tracks.append(&mut remote);
@@ -169,15 +209,8 @@ impl Catalog<'_> {
             let next_cursor = if tracks.len() > PAGE {
                 tracks.truncate(PAGE);
                 let after = tracks[PAGE - 1].track_id.clone();
-                self.cursors.save(
-                    query,
-                    Position::Browse {
-                        revision,
-                        ready,
-                        after,
-                    },
-                    expires,
-                )?
+                self.cursors
+                    .save(query, Position::Browse { revision, after }, expires)?
             } else {
                 Vec::new()
             };
@@ -204,7 +237,7 @@ impl Catalog<'_> {
             }
         };
         let cache = async {
-            let ready = self.ready().await.into_iter().map(|(key, _)| key).collect();
+            let ready = self.ready().await;
             self.identities
                 .search(keyword.to_owned(), ready, scope == Scope::Ready, RESULTS)
                 .await
@@ -231,27 +264,13 @@ impl Catalog<'_> {
         }
         let records = self
             .identities
-            .by_keys(
-                discovery
-                    .tracks
-                    .iter()
-                    .map(|track| track.key.clone())
-                    .collect(),
-            )
+            .summaries_by_key(discovery.tracks, |track| &track.key)
             .await?;
-        let mut discovered = BTreeSet::new();
-        let by_key = records
-            .into_iter()
-            .map(|row| (row.record.key.clone(), row))
-            .collect::<BTreeMap<_, _>>();
         let mut size = 0;
-        for track in discovery.tracks {
-            if !discovered.insert(track.key.clone()) {
-                continue;
-            }
+        for (track, row) in records {
             let rank_key = search_rank(keyword, &track.title, &track.artist, &track.album, "")
                 .or(Some(u32::MAX));
-            if let Some(row) = by_key.get(&track.key) {
+            if let Some(row) = row {
                 if row.retired {
                     continue;
                 }
@@ -320,19 +339,15 @@ impl Catalog<'_> {
                 .collection(reference, RESULTS)
                 .await?;
             let mut size = 0;
-            let mut shipped = BTreeSet::new();
             let mut partial = collection.discovery.partial;
-            let mut rows = Vec::new();
+            let mut rows = VecDeque::new();
             for track in collection.discovery.tracks {
-                if !shipped.insert(track.key.clone()) {
-                    continue;
-                }
                 size += track.info_json.len();
                 if size > SNAPSHOT_BYTES || rows.len() >= RESULTS {
                     partial = true;
                     break;
                 }
-                rows.push(Row::Discovered(track));
+                rows.push_back(Row::Discovered(track));
             }
             Snapshot {
                 rows,
@@ -364,12 +379,7 @@ impl Catalog<'_> {
                 }
             }
         }
-        let ready = self
-            .ready()
-            .await
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect::<BTreeSet<_>>();
+        let ready = self.ready().await;
         let mut published = self.identities.publish(candidates).await?.into_iter();
         let mut tracks = Vec::new();
         for slot in ordered {
@@ -377,19 +387,21 @@ impl Catalog<'_> {
                 tracks.push(track);
             } else if let Some(Some(row)) = published.next() {
                 if !row.retired {
-                    tracks.push(row.display(&ready));
+                    tracks.push(row.display(ready.tracks.contains(&row.record.key)));
                 }
             } else {
                 snapshot.partial = true;
             }
         }
         let partial = snapshot.partial;
-        let title = snapshot.title.clone();
-        let next_cursor = if snapshot.rows.is_empty() {
-            Vec::new()
+        let (title, next_cursor) = if snapshot.rows.is_empty() {
+            (snapshot.title, Vec::new())
         } else {
-            self.cursors
-                .save(query, Position::Snapshot(snapshot), expires)?
+            let title = snapshot.title.clone();
+            let cursor = self
+                .cursors
+                .save(query, Position::Snapshot(snapshot), expires)?;
+            (title, cursor)
         };
         Ok((
             title,
@@ -410,24 +422,66 @@ impl Catalog<'_> {
             .iter()
             .map(|id| TrackId::parse(id))
             .collect::<io::Result<Vec<_>>>()?;
-        let ready = self
-            .ready()
-            .await
+        let ready = self.ready().await;
+        let rows = self.identities.summaries_by_id(ids).await?;
+        let tracks = rows
             .into_iter()
-            .map(|(key, _)| key)
-            .collect::<BTreeSet<_>>();
-        let rows = self.identities.tracks(ids.clone()).await?;
-        let tracks = ids
-            .into_iter()
-            .zip(rows)
             .map(|(id, row)| {
                 Ok(self
                     .library
                     .track(id)?
-                    .or_else(|| row.map(|row| row.display(&ready)))
+                    .or_else(|| row.map(|row| row.display(ready.tracks.contains(&row.record.key))))
                     .unwrap_or_else(|| status(id, State::Unknown, Availability::Unavailable)))
             })
             .collect::<io::Result<_>>()?;
         Ok(MusicTracks { tracks })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::music::track::TrackRef;
+
+    #[test]
+    fn large_searches_evict_the_oldest_cursor_before_the_count_limit() {
+        let cursors = Cursors::default();
+        let query = || Query::List("song".into(), Scope::All);
+        let expiry = Instant::now() + TTL;
+        let info = serde_json::json!({"credits": "x".repeat(23 * 1024)}).to_string();
+        let mut tokens = Vec::new();
+        for index in 0..5 {
+            let rows = (0..80)
+                .map(|id| {
+                    Row::Discovered(TrackRecord {
+                        key: TrackRef::new("demo", id.to_string()).unwrap(),
+                        provider: "source".into(),
+                        info_json: info.clone(),
+                        title: "song".into(),
+                        artist: String::new(),
+                        album: String::new(),
+                        duration_ms: None,
+                    })
+                })
+                .collect();
+            tokens.push(
+                cursors
+                    .save(
+                        query(),
+                        Position::Snapshot(Snapshot {
+                            rows,
+                            title: String::new(),
+                            partial: false,
+                        }),
+                        expiry + Duration::from_secs(index),
+                    )
+                    .unwrap(),
+            );
+        }
+        assert!(cursors.take(&tokens[0], &query()).is_err());
+        assert!(cursors.take(&tokens[1], &query()).unwrap().is_some());
+        cursors.prune_expired(expiry + Duration::from_secs(3));
+        assert!(cursors.take(&tokens[3], &query()).is_err());
+        assert!(cursors.take(&tokens[4], &query()).unwrap().is_some());
     }
 }

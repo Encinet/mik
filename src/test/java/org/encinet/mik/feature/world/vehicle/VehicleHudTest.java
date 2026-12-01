@@ -65,13 +65,13 @@ class VehicleHudTest {
         body.transmission.gear = 3;
         body.steering = 0;
         body.brake = 0;
-        assertEquals(VehicleTransmission.Mode.MANUAL, frame.car().mode());
-        assertEquals(2, frame.car().actualGear());
-        assertEquals(3, frame.car().targetGear());
-        assertEquals(0.5, frame.car().shiftProgress(), 1.0E-9);
-        assertEquals(1, frame.car().brake());
-        assertEquals(-0.25, frame.car().steering());
-        assertEquals(-5, frame.car().signedSpeed());
+        assertEquals(VehicleTransmission.Mode.MANUAL, frame.road().mode());
+        assertEquals(2, frame.road().actualGear());
+        assertEquals(3, frame.road().targetGear());
+        assertEquals(0.5, frame.road().shiftProgress(), 1.0E-9);
+        assertEquals(1, frame.road().brake());
+        assertEquals(-0.25, frame.road().steering());
+        assertEquals(-5, frame.road().signedSpeed());
         assertEquals(new VehicleVector(1, 2, 3), frame.origin());
     }
 
@@ -97,10 +97,10 @@ class VehicleHudTest {
         var physics = new VehiclePhysics();
         var environment = VehicleFixtures.environment(0, 0);
         physics.step(body, new VehicleInput(-1, 0, false, true), environment, 0.01);
-        assertEquals(1, VehicleHud.Frame.of(body).car().brake());
-        assertFalse(VehicleHud.Frame.of(body).car().handbrake());
+        assertEquals(1, VehicleHud.Frame.of(body).road().brake());
+        assertFalse(VehicleHud.Frame.of(body).road().handbrake());
         physics.step(body, new VehicleInput(1, 0, true, true), environment, 0.01);
-        assertTrue(VehicleHud.Frame.of(body).car().handbrake());
+        assertTrue(VehicleHud.Frame.of(body).road().handbrake());
         assertEquals(0, body.throttle);
         physics.step(body, new VehicleInput(1, 0, false, true), environment, 0.01);
         assertEquals(1, body.throttle);

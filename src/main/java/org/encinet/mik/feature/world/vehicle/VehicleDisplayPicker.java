@@ -40,7 +40,13 @@ final class VehicleDisplayPicker {
             Matrix4f inverse = transform.invert();
             Vector3f start = inverse.transformPosition(new Vector3f());
             Vector3f ray = inverse.transformDirection(new Vector3f((float) normalized.getX(), (float) normalized.getY(), (float) normalized.getZ()));
-            double hit = intersection(start, ray, display instanceof BlockDisplay ? 0 : -0.5, display instanceof BlockDisplay ? 1 : 0.5);
+            var geometry = VehicleDisplayGeometry.vanilla();
+            var bounds = display instanceof BlockDisplay block ? geometry.block(block.getBlock())
+                    : geometry.item(((ItemDisplay) display).getItemStack(), ((ItemDisplay) display).getItemDisplayTransform());
+            double hit = Double.POSITIVE_INFINITY;
+            var localStart = new VehicleVector(start.x, start.y, start.z);
+            var localRay = new VehicleVector(ray.x, ray.y, ray.z);
+            for (var box : bounds) hit = Math.min(hit, box.ray(localStart, localRay, nearest));
             if (hit >= 0 && hit <= nearest && (selected == null || hit < nearest
                     || hit == nearest && display.getUniqueId().compareTo(selected.getUniqueId()) < 0)) {
                 selected = display;
@@ -52,23 +58,4 @@ final class VehicleDisplayPicker {
                 eye.getY() + normalized.getY() * nearest, eye.getZ() + normalized.getZ() * nearest), nearest);
     }
 
-    static double intersection(Vector3f start, Vector3f direction, double low, double high) {
-        double minimum = 0;
-        double maximum = 32;
-        for (int axis = 0; axis < 3; axis++) {
-            double origin = start.get(axis);
-            double ray = direction.get(axis);
-            if (!Double.isFinite(origin) || !Double.isFinite(ray)) return -1;
-            if (Math.abs(ray) < 1.0E-9) {
-                if (origin < low || origin > high) return -1;
-                continue;
-            }
-            double first = (low - origin) / ray;
-            double second = (high - origin) / ray;
-            minimum = Math.max(minimum, Math.min(first, second));
-            maximum = Math.min(maximum, Math.max(first, second));
-            if (minimum > maximum) return -1;
-        }
-        return minimum;
-    }
 }

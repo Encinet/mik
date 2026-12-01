@@ -119,6 +119,8 @@ final class VehicleStore {
         config.set("version", 1);
         config.set("id", definition.id());
         config.set("kind", definition.kind().name());
+        putRotation(config, definition.rotation());
+        if (definition.maximumLean() != definition.kind().defaultLean) config.set("maximum-lean", definition.maximumLean());
         config.set("mass", definition.mass());
         putVector(config, "center-of-mass", definition.centerOfMass());
         putVector(config, "inertia", definition.inertia());
@@ -140,6 +142,8 @@ final class VehicleStore {
         config.set("engine.reverse-ratio", engine.reverseRatio());
         config.set("engine.ratios", engine.ratios());
         config.set("engine.shift-seconds", engine.shiftSeconds());
+        config.set("collision-mode", definition.colliders().isEmpty() ? "display" : "custom");
+        config.createSection("colliders");
         for (int index = 0; index < definition.colliders().size(); index++) {
             putVector(config, "colliders." + index + ".center", definition.colliders().get(index).center());
             putVector(config, "colliders." + index + ".half-size", definition.colliders().get(index).halfSize());
@@ -149,6 +153,7 @@ final class VehicleStore {
             putVector(config, "seats." + index + ".position", seat.position());
             putVector(config, "seats." + index + ".exit", seat.exit());
             config.set("seats." + index + ".driver", seat.driver());
+            if (!seat.name().isEmpty()) config.set("seats." + index + ".name", seat.name());
         }
         for (int index = 0; index < definition.supports().size(); index++)
             putVector(config, "supports." + index, definition.supports().get(index));
@@ -179,6 +184,20 @@ final class VehicleStore {
         saved.set("see-through", part.seeThrough());
     }
 
+    static VehicleModelRotation rotation(ConfigurationSection config) {
+        if (!config.contains("model-rotation")) return VehicleModelRotation.LEVEL;
+        var angles = section(config, "model-rotation");
+        return new VehicleModelRotation(angles.contains("pitch") ? number(angles, "pitch") : 0,
+                angles.contains("yaw") ? number(angles, "yaw") : 0, angles.contains("roll") ? number(angles, "roll") : 0);
+    }
+    static void putRotation(ConfigurationSection config, VehicleModelRotation rotation) {
+        if (rotation.equals(VehicleModelRotation.LEVEL)) config.set("model-rotation", null);
+        else {
+            config.set("model-rotation.pitch", rotation.pitch());
+            config.set("model-rotation.yaw", rotation.yaw());
+            config.set("model-rotation.roll", rotation.roll());
+        }
+    }
     static VehicleDefinition decodeDefinition(ConfigurationSection config) {
         List<VehicleDefinition.Collider> colliders = new ArrayList<>();
         ConfigurationSection colliderRoot = section(config, "colliders");
@@ -187,7 +206,8 @@ final class VehicleStore {
         List<VehicleDefinition.Seat> seats = new ArrayList<>();
         ConfigurationSection seatRoot = section(config, "seats");
         for (String key : seatRoot.getKeys(false)) seats.add(new VehicleDefinition.Seat(
-                vector(seatRoot, key + ".position"), vector(seatRoot, key + ".exit"), seatRoot.getBoolean(key + ".driver")));
+                vector(seatRoot, key + ".position"), vector(seatRoot, key + ".exit"), seatRoot.getBoolean(key + ".driver"),
+                seatRoot.getString(key + ".name", "")));
         List<VehicleVector> supports = new ArrayList<>();
         ConfigurationSection supportRoot = section(config, "supports");
         for (String key : supportRoot.getKeys(false)) supports.add(vector(supportRoot, key));
@@ -203,11 +223,21 @@ final class VehicleStore {
                 number(config, "engine.idle-rpm"), number(config, "engine.redline-rpm"), number(config, "engine.inertia"),
                 number(config, "engine.wheel-radius"), number(config, "engine.final-drive"), number(config, "engine.reverse-ratio"),
                 ratios, number(config, "engine.shift-seconds"));
-        return new VehicleDefinition(string(config, "id"), VehicleDefinition.parseKind(string(config, "kind")), number(config, "mass"),
+        var kind = VehicleDefinition.parseKind(string(config, "kind"));
+        if (config.contains("collision-mode")) {
+            String mode = string(config, "collision-mode");
+            if (!mode.equals(colliders.isEmpty() ? "display" : "custom"))
+                throw new IllegalArgumentException("Collision mode does not match configured boxes");
+        } else if (colliders.size() == 1 && VehicleModel.wasDefaultCollider(colliders.getFirst(), parts)) {
+            // Earlier imports stored the entire model envelope as their default collider.
+            colliders.clear();
+        }
+        return new VehicleDefinition(string(config, "id"), kind, number(config, "mass"),
                 vector(config, "center-of-mass"), vector(config, "inertia"), colliders, seats, supports,
                 number(config, "support-length"), number(config, "grip"), number(config, "maximum-speed"),
                 number(config, "fuel.capacity"), number(config, "fuel.consumption"), engine, number(config, "buoyancy"),
-                number(config, "wing-area"), number(config, "lift"), parts);
+                number(config, "wing-area"), number(config, "lift"), parts,
+                rotation(config), config.contains("maximum-lean") ? number(config, "maximum-lean") : kind.defaultLean);
     }
 
     static List<VehicleDefinition.Part> decodeParts(ConfigurationSection config) {

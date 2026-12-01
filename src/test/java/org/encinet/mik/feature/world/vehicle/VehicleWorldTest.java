@@ -33,6 +33,41 @@ class VehicleWorldTest {
         assertTrue(body.health < 100);
     }
 
+    @Test void motorcycleDropsOntoItsTyresAndKeepsContactAsItBanksEvenWithLowSupportMarkers() throws Exception {
+        var test = new TestWorld();
+        var floor = VehicleCollision.Box.axisAligned(new VehicleVector(-150, -2, -150), new VehicleVector(150, 0, 150));
+        var world = new VehicleWorld(test.world, List.of(floor));
+        var physics = new VehiclePhysics();
+        var ground = VehicleFixtures.environment(0, -100);
+        try (var h = new VehicleEditorHarness()) {
+            h.editor.create(h.player, "road_test", VehicleDefinition.Kind.MOTORCYCLE, VehicleModelEditor.Source.NEW);
+            h.editor.mutate(h.player, draft -> {
+                for (int i = 0; i < 2; i++) draft.support("set", i,
+                        draft.position("supports", i, false).add(new VehicleVector(0, -1, 0)));
+            });
+            h.click("apply");
+            var body = new VehicleBody(h.saved.get(), new VehicleVector(0, .7, 0), new Quaterniond());
+            var placed = world.groundPlacement(body, .5);
+            assertEquals(0, placed.coordinateY(), 1.0E-6);
+            var input = new VehicleInput(0, 0, false, true);
+            world.move(body, physics.step(body, input, ground, .01));
+            assertFalse(body.grounded);
+            for (int i = 0; i < 200; i++) world.move(body, physics.step(body, input, ground, .01));
+            assertTrue(body.grounded);
+            assertEquals(0, underside(body), .007);
+            body.engineRunning = true;
+            VehicleControls.apply(body, new VehicleControls.Select(VehicleTransmission.Selector.D));
+            for (int i = 0; i < 300; i++) world.move(body, physics.step(body, new VehicleInput(1, 0, false, true), ground, .01));
+            for (int i = 0; i < 80; i++) world.move(body, physics.step(body, new VehicleInput(1, 1, false, true), ground, .01));
+            assertTrue(body.bank() > .2, "bank " + body.bank());
+            assertEquals(0, underside(body), .012);
+        }
+    }
+
+    private static double underside(VehicleBody body) {
+        return body.boxes(body.orientation).stream().mapToDouble(box -> box.center().coordinateY() - box.extent().coordinateY()).min().orElseThrow();
+    }
+
     @Test void unloadedChunksAreSolidWithoutReadingTheirBlocks() {
         TestWorld test = new TestWorld();
         test.maximumChunkX = 0;

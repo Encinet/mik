@@ -3,7 +3,7 @@ use crate::domains::chat::{ChatService, Committed, HistoryError};
 use mik_protocol::{
     MAX_FRAME_BYTES,
     wire::{
-        ChatDeliveries, ChatPublication, ChatResult, Response, chat_result,
+        ChatDeliveries, ChatEvent, ChatPublication, ChatResult, Response, chat_result,
         response::{Code, Result as ResponseResult},
     },
 };
@@ -39,7 +39,7 @@ fn result(value: chat_result::Value) -> Response {
 pub(super) struct ChatFeed<'a> {
     chat: &'a ChatService,
     live: broadcast::Receiver<Arc<Committed>>,
-    pending: Option<Arc<Committed>>,
+    pending: Option<Box<ChatEvent>>,
 }
 
 impl<'a> ChatFeed<'a> {
@@ -55,12 +55,15 @@ impl<'a> ChatFeed<'a> {
         const BATCH_ITEMS: usize = 16;
         const BATCH_BYTES: usize = MAX_FRAME_BYTES - 128;
         let first = match self.pending.take() {
-            Some(entry) => Some(entry),
+            Some(entry) => Some(*entry),
             None => timeout(Duration::from_millis(u64::from(deadline).min(750)), async {
                 loop {
                     match self.live.recv().await {
-                        Ok(message) if message.paper_event().is_some() => return Some(message),
-                        Ok(_) => {}
+                        Ok(message) => {
+                            if let Some(event) = message.into_paper_event() {
+                                return Some(event);
+                            }
+                        }
                         Err(broadcast::error::RecvError::Lagged(count)) => {
                             eprintln!("mikd Paper chat missed {count} live records");
                         }
@@ -76,19 +79,19 @@ impl<'a> ChatFeed<'a> {
         if let Some(first) = first {
             let mut next = Some(first);
             for _ in 0..BATCH_ITEMS {
-                let message = match next.take() {
-                    Some(message) => message,
+                let event = match next.take() {
+                    Some(event) => event,
                     None => match self.live.try_recv() {
-                        Ok(message) => message,
+                        Ok(message) => match message.into_paper_event() {
+                            Some(event) => event,
+                            None => continue,
+                        },
                         Err(broadcast::error::TryRecvError::Lagged(count)) => {
                             eprintln!("mikd Paper chat missed {count} live records");
                             continue;
                         }
                         Err(_) => break,
                     },
-                };
-                let Some(event) = message.paper_event() else {
-                    continue;
                 };
                 let delivery = self.chat.paper_delivery(event);
                 let size = delivery.encoded_len() + 5;
@@ -97,7 +100,7 @@ impl<'a> ChatFeed<'a> {
                     continue;
                 }
                 if bytes + size > BATCH_BYTES {
-                    self.pending = Some(message);
+                    self.pending = delivery.event.map(Box::new);
                     break;
                 }
                 bytes += size;

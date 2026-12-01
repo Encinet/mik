@@ -33,7 +33,7 @@ final class VehicleDashboardMenu {
         Text supplied = text;
         text = (message, arguments) -> supplied.get(message, plainArguments(arguments));
         VehicleHud.Frame frame = view.frame();
-        boolean car = frame.kind() == VehicleDefinition.Kind.CAR;
+        boolean hasGearbox = frame.kind().hasGearbox();
         MenuScene.Builder menu = MenuScene.screen("vehicle-dashboard")
                 .anchorMode(page == Page.DRIVE ? FloatingMenuAnchorMode.INERTIAL_TOOLBAR : FloatingMenuAnchorMode.FOLLOW_PLAYER_POSITION)
                 .windowPolicy(org.encinet.mik.shared.menu.MenuWindowPolicy.TASK)
@@ -46,14 +46,14 @@ final class VehicleDashboardMenu {
         menu.information("model", text.get(Message.VEHICLE_DASH_TITLE, view.model())).region("model");
         Message warning = switch (frame.warning()) {
             case "", "ENGINE_ON", "ENGINE_OFF" -> page == Page.DRIVE ? VehicleHud.statusMessage(frame.warning(), frame.energy().engineRunning()) : null;
-            case "SHIFTING" -> car && page == Page.GEARBOX && frame.car().shiftRemaining() > 0
+            case "SHIFTING" -> hasGearbox && page == Page.GEARBOX && frame.road().shiftRemaining() > 0
                     ? null : Message.VEHICLE_STATUS_SHIFTING;
             default -> VehicleHud.statusMessage(frame.warning(), frame.energy().engineRunning());
         };
         Component status = warning == null ? null : text.get(warning);
-        Message mode = car ? frame.car().mode() == VehicleTransmission.Mode.AUTOMATIC ? Message.VEHICLE_DASH_AUTOMATIC : Message.VEHICLE_DASH_MANUAL
+        Message mode = hasGearbox ? frame.road().mode() == VehicleTransmission.Mode.AUTOMATIC ? Message.VEHICLE_DASH_AUTOMATIC : Message.VEHICLE_DASH_MANUAL
                 : frame.assisted() ? Message.VEHICLE_DASH_ASSISTED : Message.VEHICLE_DASH_UNASSISTED;
-        Message nextMode = car ? frame.car().mode() == VehicleTransmission.Mode.AUTOMATIC ? Message.VEHICLE_DASH_MANUAL : Message.VEHICLE_DASH_AUTOMATIC
+        Message nextMode = hasGearbox ? frame.road().mode() == VehicleTransmission.Mode.AUTOMATIC ? Message.VEHICLE_DASH_MANUAL : Message.VEHICLE_DASH_AUTOMATIC
                 : frame.assisted() ? Message.VEHICLE_DASH_UNASSISTED : Message.VEHICLE_DASH_ASSISTED;
         Component readings;
         if (page == Page.DETAILS) {
@@ -67,23 +67,23 @@ final class VehicleDashboardMenu {
                     text.get(Message.VEHICLE_DASH_HEADING, whole(frame.heading())),
                     text.get(Message.VEHICLE_DASH_CONTACT, text.get(frame.grounded() || frame.floating() ? Message.VEHICLE_VALUE_ON : Message.VEHICLE_VALUE_OFF)),
                     text.get(Message.VEHICLE_DASH_RPM, whole(frame.rpm()), whole(frame.energy().redline())),
-                    car ? text.get(Message.VEHICLE_DASH_INPUT, whole(frame.throttle() * 100), whole(frame.car().brake() * 100), whole(frame.car().steering() * 100))
+                    hasGearbox ? text.get(Message.VEHICLE_DASH_INPUT, whole(frame.throttle() * 100), whole(frame.road().brake() * 100), whole(frame.road().steering() * 100))
                             : text.get(Message.VEHICLE_DASH_THRUST, whole(frame.throttle() * 100)),
-                    car ? text.get(Message.VEHICLE_DASH_HANDBRAKE, text.get(frame.car().handbrake() ? Message.VEHICLE_VALUE_ON : Message.VEHICLE_VALUE_OFF)) : null,
+                    hasGearbox ? text.get(Message.VEHICLE_DASH_HANDBRAKE, text.get(frame.road().handbrake() ? Message.VEHICLE_VALUE_ON : Message.VEHICLE_VALUE_OFF)) : null,
                     frame.kind() == VehicleDefinition.Kind.PLANE ? text.get(Message.VEHICLE_DASH_VERTICAL, number(frame.altitude()), number(frame.climb())) : null,
                     status);
             readings = null;
         } else if (page == Page.HELP) {
-            readings = text.get(Message.VEHICLE_CONTROLS, frame.kind().name());
-        } else if (page == Page.GEARBOX && car) {
-            readings = lines(frame.car().shiftRemaining() > 0 ? text.get(Message.VEHICLE_DASH_SHIFT, gear(frame.car().actualGear()), gear(frame.car().targetGear()),
-                            whole(frame.car().shiftProgress() * 100), number(frame.car().shiftRemaining()))
+            readings = text.get(Message.VEHICLE_CONTROLS, frame.kind().drive.name());
+        } else if (page == Page.GEARBOX && hasGearbox) {
+            readings = lines(frame.road().shiftRemaining() > 0 ? text.get(Message.VEHICLE_DASH_SHIFT, gear(frame.road().actualGear()), gear(frame.road().targetGear()),
+                            whole(frame.road().shiftProgress() * 100), number(frame.road().shiftRemaining()))
                             : text.get(Message.VEHICLE_DASH_GEAR, frame.gear()),
                     text.get(Message.VEHICLE_DASH_RPM, whole(frame.rpm()), whole(frame.energy().redline())),
                     status);
         } else {
             readings = lines(text.get(Message.VEHICLE_DASH_SPEED, number(frame.speed() * 3.6), number(frame.maximumSpeed() * 3.6)),
-                    (car ? text.get(Message.VEHICLE_DASH_GEAR, frame.gear()) : text.get(Message.VEHICLE_DASH_THRUST, whole(frame.throttle() * 100)))
+                    (hasGearbox ? text.get(Message.VEHICLE_DASH_GEAR, frame.gear()) : text.get(Message.VEHICLE_DASH_THRUST, whole(frame.throttle() * 100)))
                             .append(Component.text(" · ")).append(text.get(mode)),
                     frame.kind() == VehicleDefinition.Kind.PLANE ? text.get(Message.VEHICLE_DASH_VERTICAL, number(frame.altitude()), number(frame.climb())) : null,
                     text.get(Message.VEHICLE_DASH_FUEL, number(frame.energy().amount()), number(frame.energy().capacity()), whole(frame.fuel() * 100)),
@@ -92,7 +92,7 @@ final class VehicleDashboardMenu {
         if (readings != null) menu.information(page == Page.HELP ? "help" : "telemetry", readings).region("readings");
         if (page == Page.DRIVE || page == Page.GEARBOX) addControls(menu, frame, page, text, control, nextMode);
         for (Page choice : Page.values()) {
-            if (choice == Page.GEARBOX && !car) continue;
+            if (choice == Page.GEARBOX && !hasGearbox) continue;
             Component label = switch (choice) {
                 case DRIVE -> text.get(Message.VEHICLE_DASH_DRIVE);
                 case GEARBOX -> text.get(Message.VEHICLE_DASH_GEARBOX);
@@ -113,42 +113,42 @@ final class VehicleDashboardMenu {
 
     private static void addControls(MenuScene.Builder menu, VehicleHud.Frame frame, Page page, Text text,
                                     BiConsumer<Player, VehicleControls.Action> control, Message nextMode) {
-        boolean car = frame.kind() == VehicleDefinition.Kind.CAR;
-        if (car && page == Page.GEARBOX) {
+        boolean hasGearbox = frame.kind().hasGearbox();
+        if (hasGearbox && page == Page.GEARBOX) {
             for (VehicleTransmission.Selector selector : VehicleTransmission.Selector.values()) {
                 boolean enabled = selectorEnabled(frame, selector);
                 button(menu, "selector:" + selector, "selectors", Component.text(selector.name()),
-                        frame.car().selector() == selector, enabled, frame.car().shiftRemaining() > 0 ? Message.VEHICLE_STATUS_SHIFTING : Message.VEHICLE_STATUS_STOP_FIRST,
+                        frame.road().selector() == selector, enabled, frame.road().shiftRemaining() > 0 ? Message.VEHICLE_STATUS_SHIFTING : Message.VEHICLE_STATUS_STOP_FIRST,
                         text, control, new VehicleControls.Select(selector)).tooltip(text.get(Message.VEHICLE_DASH_SELECTOR, selector.name()));
             }
         }
         if (page == Page.DRIVE) button(menu, "engine", "power", text.get(frame.energy().engineRunning() ? Message.VEHICLE_DASH_ENGINE_STOP : Message.VEHICLE_DASH_ENGINE_START),
                 frame.energy().engineRunning(), frame.energy().engineRunning() || frame.energy().amount() > 0 && frame.health() > 0,
                 frame.health() <= 0 ? Message.VEHICLE_STATUS_DISABLED : Message.VEHICLE_STATUS_NO_FUEL, text, control, VehicleControls.Toggle.ENGINE);
-        if (car && page == Page.GEARBOX) {
-            button(menu, "automatic", "controls", text.get(Message.VEHICLE_DASH_AUTOMATIC), frame.car().mode() == VehicleTransmission.Mode.AUTOMATIC,
+        if (hasGearbox && page == Page.GEARBOX) {
+            button(menu, "automatic", "controls", text.get(Message.VEHICLE_DASH_AUTOMATIC), frame.road().mode() == VehicleTransmission.Mode.AUTOMATIC,
                     true, Message.VEHICLE_STATUS_MANUAL_ONLY, text, control, new VehicleControls.Mode(true));
-            button(menu, "manual", "controls", text.get(Message.VEHICLE_DASH_MANUAL), frame.car().mode() == VehicleTransmission.Mode.MANUAL,
+            button(menu, "manual", "controls", text.get(Message.VEHICLE_DASH_MANUAL), frame.road().mode() == VehicleTransmission.Mode.MANUAL,
                     true, Message.VEHICLE_STATUS_MANUAL_ONLY, text, control, new VehicleControls.Mode(false));
-            if (frame.car().mode() == VehicleTransmission.Mode.MANUAL) {
-                for (int gear = 1; gear <= frame.car().gearCount(); gear++) {
+            if (frame.road().mode() == VehicleTransmission.Mode.MANUAL) {
+                for (int gear = 1; gear <= frame.road().gearCount(); gear++) {
                     Message blocked = gearBlock(frame, gear);
-                    button(menu, "gear:" + gear, "gears", Component.text("M" + gear), frame.car().actualGear() == gear,
+                    button(menu, "gear:" + gear, "gears", Component.text("M" + gear), frame.road().actualGear() == gear,
                             blocked == null, blocked, text, control, new VehicleControls.Gear(gear));
                 }
             }
-        } else if (!car) {
+        } else if (!hasGearbox) {
             button(menu, "mode", "controls", text.get(Message.VEHICLE_DASH_MODE_SWITCH, text.get(nextMode)), null,
                     true, Message.VEHICLE_STATUS_MANUAL_ONLY, text, control, VehicleControls.Toggle.MODE);
         }
-        if (car && page == Page.DRIVE && frame.car().mode() == VehicleTransmission.Mode.MANUAL) {
-            int base = frame.car().shiftRemaining() > 0 ? frame.car().targetGear() : frame.car().actualGear();
+        if (hasGearbox && page == Page.DRIVE && frame.road().mode() == VehicleTransmission.Mode.MANUAL) {
+            int base = frame.road().shiftRemaining() > 0 ? frame.road().targetGear() : frame.road().actualGear();
             for (int direction : new int[]{-1, 1}) {
                 Message blocked = gearBlock(frame, base + direction);
                 button(menu, direction < 0 ? "down" : "up", "controls", text.get(direction < 0 ? Message.VEHICLE_DASH_DOWN : Message.VEHICLE_DASH_UP),
                         null, blocked == null, blocked, text, control, new VehicleControls.StepGear(direction));
             }
-        } else if (!car) {
+        } else if (!hasGearbox) {
             button(menu, "down", "controls", text.get(Message.VEHICLE_DASH_THROTTLE_DOWN), null,
                     frame.throttle() > (frame.kind() == VehicleDefinition.Kind.BOAT ? -0.5 : 0), Message.VEHICLE_STATUS_GEAR_LIMIT, text, control, new VehicleControls.Throttle(-1));
             button(menu, "up", "controls", text.get(Message.VEHICLE_DASH_THROTTLE_UP), null,
@@ -157,19 +157,19 @@ final class VehicleDashboardMenu {
     }
 
     private static Message gearBlock(VehicleHud.Frame frame, int gear) {
-        if (frame.car().shiftRemaining() > 0) return Message.VEHICLE_STATUS_SHIFTING;
-        if (gear < -1 || gear > frame.car().gearCount()) return Message.VEHICLE_STATUS_GEAR_LIMIT;
-        if (VehicleControls.directionBlocked(frame.car().selector(), gear, frame.speed(), frame.car().signedSpeed()))
+        if (frame.road().shiftRemaining() > 0) return Message.VEHICLE_STATUS_SHIFTING;
+        if (gear < -1 || gear > frame.road().gearCount()) return Message.VEHICLE_STATUS_GEAR_LIMIT;
+        if (VehicleControls.directionBlocked(frame.road().selector(), gear, frame.speed(), frame.road().signedSpeed()))
             return Message.VEHICLE_STATUS_STOP_FIRST;
         return null;
     }
 
     static boolean selectorEnabled(VehicleHud.Frame frame, VehicleTransmission.Selector selector) {
-        if (frame.car().shiftRemaining() > 0) return false;
+        if (frame.road().shiftRemaining() > 0) return false;
         if (selector == VehicleTransmission.Selector.P || selector == VehicleTransmission.Selector.R
-                || frame.car().selector() == VehicleTransmission.Selector.R && selector == VehicleTransmission.Selector.D)
+                || frame.road().selector() == VehicleTransmission.Selector.R && selector == VehicleTransmission.Selector.D)
             return frame.speed() <= 0.5;
-        return selector != VehicleTransmission.Selector.D || frame.car().signedSpeed() >= -0.5;
+        return selector != VehicleTransmission.Selector.D || frame.road().signedSpeed() >= -0.5;
     }
 
     private static UiNode content(Page page, int index, IntConsumer read) {

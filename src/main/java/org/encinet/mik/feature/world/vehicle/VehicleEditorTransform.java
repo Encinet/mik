@@ -15,7 +15,7 @@ final class VehicleEditorTransform {
 
     static double nextStep(Mode mode, double current, int direction) {
         List<Double> choices = switch (mode) {
-            case ROTATE -> List.of(1.0, 5.0, 15.0);
+            case ROTATE -> List.of(1.0, 5.0, 15.0, 90.0);
             case SCALE -> List.of(1.01, 1.05, 1.25);
             case SIZE -> List.of(0.1, 0.25, 1.0);
         };

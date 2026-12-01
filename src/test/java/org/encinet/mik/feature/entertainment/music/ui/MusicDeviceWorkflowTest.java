@@ -8,8 +8,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.google.protobuf.ByteString;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
 import net.kyori.adventure.text.Component;
 import org.bukkit.*;
 import org.bukkit.block.Jukebox;
@@ -17,7 +20,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
+import org.encinet.mik.feature.entertainment.music.MusicTestTracks;
 import org.encinet.mik.feature.entertainment.music.application.*;
+import org.encinet.mik.feature.entertainment.music.catalog.TrackDetails;
 import org.encinet.mik.feature.entertainment.music.device.DeviceTarget;
 import org.encinet.mik.feature.entertainment.music.device.MusicDevice;
 import org.encinet.mik.feature.entertainment.music.jukebox.PlaybackStatus;
@@ -29,6 +34,7 @@ import org.encinet.mik.shared.menu.*;
 import org.encinet.mik.shared.menu.runtime.FloatingMenuService;
 import org.encinet.mik.shared.menu.runtime.input.MenuInputViewTestSupport;
 import org.encinet.mik.shared.menu.runtime.MenuWorkspaceTestSupport;
+import org.encinet.mik.shared.menu.runtime.MenuQueryViewTestSupport;
 import org.encinet.mik.shared.menu.runtime.SceneGeometryTestSupport;
 import org.encinet.mik.shared.menu.ui.*;
 import org.junit.jupiter.api.Test;
@@ -39,6 +45,60 @@ import org.mockito.MockedStatic;
 
 /** Actual feature panels run inside the shared ownership and composition runtime. */
 class MusicDeviceWorkflowTest {
+    @Test void retryingFromTheCatalogKeepsTheTrackRowsPlayerAndTaskStatusInTheReadingFrame() throws Exception {
+        try (var h = new Harness(Language.DEFAULT)) {
+            var search = mock(MenuQuerySession.class);
+            when(search.content(anyString())).thenAnswer(call -> MenuQueryViewTestSupport.content(call.getArgument(0),
+                    MenuQueryViewTestSupport.Phase.IDLE,Component.text("搜索曲目"),Component.text("在聊天栏输入"),
+                    Component.text("清空"),Component.text("取消")));
+            doReturn(search).when(h.menus).queryInput(eq(h.player),any(),anyInt(),any(),any());
+            h.workspace.open(h.player);
+            var songs = IntStream.range(0,24).mapToObj(i -> MusicTestTracks.managed("song:" + i,
+                    new TrackDetails("曲库里的歌 " + i,"歌手",null,Duration.ofMinutes(3)))).toList();
+            h.state().browser.catalog = new RemoteMusic.CatalogPage(songs,ByteString.EMPTY,false);
+            var request = new MusicSubmission(h.player.getUniqueId(),h.first,songs,PlaybackProgram.Submission.INSERT);
+            h.state().lastSubmission = request;
+            when(h.playback.snapshot(h.first)).thenReturn(new MusicPlaybackSnapshot(h.first,UUID.randomUUID(),UUID.randomUUID(),
+                    songs.getFirst(),new JukeboxPlaybackSnapshot(PlaybackStatus.PLAYING,1000,180000,false),0,null,null));
+            var pending = new CompletableFuture<Void>();
+            when(h.playback.submit(h.player,request)).thenReturn(pending);
+            h.workspace.redraw(h.player);
+            h.rootClick("retry-failed");
+            var task = new TaskKey(Work.PLAYBACK,h.first);
+            assertTrue(h.state().busy(task));
+            var scene = h.surfaces.composed();
+            for (var preferences : List.of(FloatingMenuPreferences.DEFAULT,
+                    FloatingMenuPreferences.DEFAULT.withLayout(FloatingMenuScale.MAXIMUM).withText(FloatingMenuTextScale.MAXIMUM))) {
+                var view = SceneGeometryTestSupport.viewingFrame(scene,preferences.typographyFactor(),preferences.fieldOfView(),
+                        preferences.layout().factor());
+                var frame = view.frame();
+                assertNotNull(element(frame,"player-target"));
+                assertNotNull(element(frame,"player-primary"));
+                assertNotNull(element(frame,"task-status:" + task));
+                assertNotNull(element(frame,MusicTrackTable.detailSource(songs.getFirst()).value()));
+                assertTrue(frame.size().height() * view.scale() * UiSceneContent.WORLD_PER_UI <= 3 + 1e-6);
+                assertTrue(frame.size().width() * view.scale() * UiSceneContent.WORLD_PER_UI <= 6 + 1e-6);
+            }
+            pending.complete(null);
+            assertFalse(h.state().busy(task));
+            verify(h.playback).submit(h.player,request);
+        }
+    }
+
+    @Test void redrawFailureCannotStrandAnAlreadySubmittedOperation() throws Exception {
+        try (var h = new Harness(Language.DEFAULT)) {
+            var key = new TaskKey(Work.PLAYBACK,h.first);
+            var completed = new ArrayList<String>();
+            var pending = new CompletableFuture<String>();
+            doThrow(new UiOverflowException("redraw")).doAnswer(call -> { call.getArgument(0,Runnable.class).run(); return null; })
+                    .when(h.menus).execute(any());
+            assertThrows(UiOverflowException.class,() -> h.workspace.run(h.player,key,() -> pending,completed::add));
+            pending.complete("played");
+            assertFalse(h.state().busy(key));
+            assertEquals(List.of("played"),completed);
+        }
+    }
+
     @Test void managedLibraryKeepsItsNativePanelsTransportAndSingleCloseAction() throws Exception {
         try (var h = new Harness(Language.DEFAULT)) {
             h.workspace.open(h.player);
@@ -576,7 +636,7 @@ class MusicDeviceWorkflowTest {
                 FloatingMenus.install(menus);
                 var gateway = mock(RemoteMusic.class);
                 when(gateway.catalog(anyString(), anyBoolean(), any())).thenReturn(CompletableFuture.completedFuture(
-                        new RemoteMusic.CatalogPage(List.of(MusicWorkspaceStateTest.track("song:first")), com.google.protobuf.ByteString.EMPTY, false)));
+                        new RemoteMusic.CatalogPage(List.of(MusicWorkspaceStateTest.track("song:first")), ByteString.EMPTY, false)));
                 workspace = new MusicWorkspace(plugin,language,queries,playlists,playback,registry,mock(MusicDeviceTravel.class),
                         groups,gateway,null,null,mock(MusicRooms.class),null);
                 workspace.open(player);

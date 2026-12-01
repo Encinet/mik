@@ -43,15 +43,19 @@ class MenuFrameSamplingTest {
         assertTrue(observedMovement, "The regression must exercise moving attachment geometry");
     }
 
-    @Test void rejectedAttachmentPublishesNeitherHalfOfTheFrameAndAFreshSnapshotRecovers() {
+    @Test void pendingAndBlockedAttachmentsKeepPublishingTheParentUntilTheCompanionCanRecover() {
         var view = new View(false);
         assertTrue(view.present(0, target(true), false, false));
         var oldSurface = view.child.surface;
+        view.eye.add(.1,0,0);
+        view.factor = Double.NaN;
+        assertFalse(view.present(2, target(false), true, false));
+        assertEquals(List.of(view.source.surface),view.published);
         view.factor = 0;
         assertFalse(view.present(4, target(false), true, false));
-        assertTrue(view.published.isEmpty());
+        assertEquals(List.of(view.source.surface),view.published);
         assertSame(oldSurface, view.child.surface, "A rejected frame must not sample its companion against absent geometry");
-        assertEquals(2, view.source.samples); assertEquals(1, view.child.samples);
+        assertEquals(3, view.source.samples); assertEquals(1, view.child.samples);
         assertTrue(view.attachment.blocked()); assertNull(view.attachment.placement());
         view.factor = 1;
         assertTrue(view.present(8, target(false), true, false));

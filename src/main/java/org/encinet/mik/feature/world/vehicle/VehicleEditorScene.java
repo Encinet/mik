@@ -23,30 +23,28 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
     static VehicleEditorScene create(VehicleModelDraft draft, VehicleEditorRoute route, boolean editing, double step) {
         var handles = new ArrayList<Handle>();
         var lines = new ArrayList<Line>();
+        var alignment = draft.rotation();
         // +Z is the driving direction; extend beyond the body so the arrow is visible from outside.
-        VehicleVector half = new VehicleVector(1, 1, 1);
-        VehicleVector center = VehicleVector.ZERO;
-        if (!draft.parts().isEmpty()) {
-            try { var bounds = VehicleModel.bounds(draft.parts()); half = bounds.halfSize(); center = bounds.center(); }
-            catch (IllegalArgumentException ignored) { /* Incomplete text-only drafts still have a coordinate frame. */ }
-        }
-        double frontZ = Math.max(1.5, center.coordinateZ() + half.coordinateZ() + 0.6);
+        var bounds = VehicleCollision.Box.body(draft.previewBounds(), VehicleVector.ZERO, alignment.orientation());
+        VehicleVector half = bounds.extent();
+        VehicleVector center = bounds.center();
+        double frontZ = center.coordinateZ() + Math.max(1.5, half.coordinateZ() + 0.6);
         var front = new VehicleVector(center.coordinateX(), center.coordinateY(), frontZ);
         lines.add(new Line(front.add(new VehicleVector(0, 0, -0.8)), front, Ink.BLUE));
         lines.add(new Line(front.add(new VehicleVector(-0.25, 0, -0.3)), front, Ink.BLUE));
         lines.add(new Line(front.add(new VehicleVector(0.25, 0, -0.3)), front, Ink.BLUE));
-        handles.add(new Handle("front", front, Message.VEHICLE_MODEL_FRONT, List.of(), Ink.BLUE, new Select(Facing.INSTANCE)));
+        handles.add(new Handle("front", front, Message.VEHICLE_MODEL_DRIVING_DIRECTION, List.of(), Ink.BLUE, new Select(Facing.INSTANCE)));
         for (int axis = 0; axis < 3; axis++) lines.add(new Line(VehicleVector.ZERO, axis(axis, 0.7), ink(axis)));
 
         if (route == Facing.INSTANCE) {
-            for (int turns : new int[]{1, 2, 3}) {
-                VehicleVector point = switch (turns) {
-                    case 1 -> center.add(new VehicleVector(-half.coordinateX() - 0.7, 0, 0));
-                    case 2 -> center.add(new VehicleVector(0, 0, -half.coordinateZ() - 0.7));
-                    default -> center.add(new VehicleVector(half.coordinateX() + 0.7, 0, 0));
+            for (var side : VehicleEditorFacing.Side.values()) {
+                VehicleVector point = switch (side) {
+                    case RIGHT -> center.add(new VehicleVector(-half.coordinateX() - 0.7, 0, 0));
+                    case BACK -> center.add(new VehicleVector(0, 0, -half.coordinateZ() - 0.7));
+                    case LEFT -> center.add(new VehicleVector(half.coordinateX() + 0.7, 0, 0));
                 };
-                handles.add(new Handle("front-choice:" + turns, point, Message.VEHICLE_MODEL_FRONT_CHOICE,
-                        List.of(turns == 1 ? "negative-x" : turns == 2 ? "back" : "positive-x"), Ink.YELLOW, new Face(turns)));
+                handles.add(new Handle("front-choice:" + side.key(), point, Message.VEHICLE_MODEL_FRONT_CHOICE,
+                        List.of(side.key()), Ink.YELLOW, new Face(side.turns)));
                 lines.add(new Line(center, point, Ink.YELLOW));
             }
         } else {
@@ -54,7 +52,7 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
             if (section == null || section == Section.PARTS) for (int index = 0; index < draft.parts().size(); index++) {
                 if (draft.parts().get(index).kind() != VehicleDefinition.PartKind.TEXT
                         || route instanceof ObjectView object && object.index() == index) continue;
-                handles.add(marker("text:" + index, draft.position("parts", index, false), "parts", index, Ink.WHITE,
+                handles.add(marker("text:" + index, alignment.toBody(draft.position("parts", index, false)), "parts", index, Ink.WHITE,
                         new Select(new Position(new ComponentRef(Section.PARTS, index), false))));
             }
             for (Section type : Section.values()) {
@@ -62,25 +60,23 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
                 for (int index = 0; index < draft.count(type.key()); index++) {
                     // The overview identifies every seat and physics point; part meshes are picked directly.
                     var target = new ComponentRef(type, index);
-                    boolean driver = type == Section.SEATS && Boolean.parseBoolean(draft.field("seats." + index + ".driver"));
-                    String kind = type == Section.SEATS ? driver ? "driver" : "passenger" : type.key();
-                    Ink color = type == Section.SEATS ? driver ? Ink.GREEN : Ink.BLUE : type == Section.SUPPORTS ? Ink.YELLOW : Ink.WHITE;
-                    VehicleVector point = draft.position(type.key(), index, false);
-                    handles.add(marker(type + ":" + index, point, kind, index, color, new Select(new Position(target, false))));
+                    VehicleVector point = alignment.toBody(draft.position(type.key(), index, false));
+                    handles.add(type == Section.SEATS ? seatMarker(draft, index) : marker(type + ":" + index, point, type.key(), index,
+                            type == Section.SUPPORTS ? Ink.YELLOW : Ink.WHITE, new Select(new Position(target, false))));
                     if (type == Section.SEATS) {
-                        VehicleVector exit = draft.position("seats", index, true);
+                        VehicleVector exit = alignment.toBody(draft.position("seats", index, true));
                         handles.add(marker("exit:" + index, exit, "exit", index, Ink.ORANGE, new Select(new Position(target, true))));
                         lines.add(new Line(point, exit, Ink.ORANGE));
                     } else if (type == Section.COLLIDERS) {
-                        if (!(route instanceof ObjectView object) || object.index() == index) outline(lines, draft.collider(index), Ink.WHITE);
+                        if (!(route instanceof ObjectView object) || object.index() == index) outline(lines, draft.collider(index), alignment, Ink.WHITE);
                     }
                     else lines.add(new Line(point, point.add(new VehicleVector(0, -Double.parseDouble(draft.field("support-length")), 0)), Ink.YELLOW));
                 }
             }
-            VehicleVector mass = draft.vectorField("center-of-mass");
+            VehicleVector mass = alignment.toBody(draft.vectorField("center-of-mass"));
             handles.add(marker("center", mass, "center", 0, Ink.PURPLE, new Select(Center.INSTANCE)));
             VehicleVector selected = route == Center.INSTANCE ? mass : route instanceof ObjectView object && object.index() < draft.count(object.section())
-                    ? draft.position(object.section(), object.index(), object.exit()) : null;
+                    ? alignment.toBody(draft.position(object.section(), object.index(), object.exit())) : null;
             if (selected != null) {
                 if (route instanceof ObjectView object && object.target().section() == Section.PARTS)
                     handles.add(marker("selected", selected, "parts", object.index(), Ink.WHITE, new Select(route)));
@@ -99,12 +95,16 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
                             arm = transformed.normalized().multiply(Math.max(0.9, transformed.length() * (part.kind() == VehicleDefinition.PartKind.BLOCK ? 1 : 0.5) + 0.4));
                         }
                     }
+                    if (route instanceof Transform) arm = alignment.toBody(arm);
                     VehicleVector endpoint = selected.add(arm.multiply(direction));
                     lines.addFirst(new Line(selected, endpoint, ink(axis)));
                     if (editing) {
                         String operation = route instanceof Transform transform ? transform.mode().name() : "POSITION";
-                        handles.add(new Handle("adjust:" + axis + ":" + direction, endpoint, Message.VEHICLE_MODEL_HANDLE,
-                                List.of(operation, "XYZ".substring(axis, axis + 1), operation.equals("SCALE") ? direction < 0 ? "÷" : "×" : direction < 0 ? "−" : "+", step), ink(axis), new Adjust(axis, direction)));
+                        var action = new Adjust(axis, direction);
+                        if (route instanceof Transform) handles.add(new Handle("adjust:" + axis + ":" + direction, endpoint, Message.VEHICLE_MODEL_HANDLE,
+                                List.of(operation, "XYZ".substring(axis, axis + 1), operation.equals("SCALE") ? direction < 0 ? "÷" : "×" : direction < 0 ? "−" : "+", step), ink(axis), action));
+                        else handles.add(new Handle("adjust:" + axis + ":" + direction, endpoint, Message.VEHICLE_MODEL_NUDGE,
+                                List.of(VehicleEditorMovement.forAxis(axis, direction).key(), step), ink(axis), action));
                     }
                 }
             }
@@ -120,6 +120,7 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
         VehicleVector selected = route == Center.INSTANCE ? draft.vectorField("center-of-mass")
                 : route instanceof ObjectView object && object.index() < draft.count(object.section())
                 ? draft.position(object.section(), object.index(), object.exit()) : null;
+        if (selected != null) selected = draft.rotation().toBody(selected);
         if (selected != null) for (int i = 0; i < handles.size(); i++) {
             var handle = handles.get(i);
             if (!(handle.action() instanceof Adjust)) continue;
@@ -128,9 +129,7 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
             handles.set(i, new Handle(handle.key(), endpoint, handle.label(), handle.arguments(), handle.ink(), handle.action()));
             lines.add(new Line(selected, endpoint, handle.ink()));
         }
-        VehicleVector center;
-        try { center = VehicleModel.bounds(draft.parts()).center(); }
-        catch (IllegalArgumentException ignored) { center = VehicleVector.ZERO; }
+        var center = draft.rotation().toBody(draft.previewBounds().center());
         int row = 0;
         for (Section section : Section.values()) handles.add(new Handle("section:" + section,
                 center.add(panelOffset(draft, new VehicleVector(-1.9 / scale, (0.7 - row++ * 0.4) / scale, 0))),
@@ -167,6 +166,16 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
         return offset.rotate(VehicleModel.orientation(-90 * draft.frameTurns()));
     }
 
+    static Handle seatMarker(VehicleModelDraft draft, int index) {
+        boolean driver = Boolean.parseBoolean(draft.field("seats." + index + ".driver"));
+        String role = driver ? "driver" : "passenger";
+        String name = draft.seatName(index);
+        return new Handle("SEATS:" + index, draft.rotation().toBody(draft.position("seats", index, false)),
+                name.isEmpty() ? Message.VEHICLE_MODEL_MARKER : Message.VEHICLE_MODEL_NAMED_SEAT,
+                name.isEmpty() ? List.of(role, index) : List.of(role, index, name), driver ? Ink.GREEN : Ink.BLUE,
+                new Select(new Position(new ComponentRef(Section.SEATS, index), false)));
+    }
+
     private static Handle marker(String key, VehicleVector point, String kind, int index, Ink ink, Action action) {
         return new Handle(key, point, Message.VEHICLE_MODEL_MARKER, List.of(kind, index), ink, action);
     }
@@ -175,14 +184,14 @@ record VehicleEditorScene(List<Handle> handles, List<Line> lines) {
         return new VehicleVector(axis == 0 ? value : 0, axis == 1 ? value : 0, axis == 2 ? value : 0);
     }
     private static Ink ink(int axis) { return axis == 0 ? Ink.RED : axis == 1 ? Ink.GREEN : Ink.BLUE; }
-    private static void outline(List<Line> lines, VehicleDefinition.Collider collider, Ink ink) {
+    private static void outline(List<Line> lines, VehicleDefinition.Collider collider, VehicleModelRotation alignment, Ink ink) {
         VehicleVector half = collider.halfSize();
         for (int corner = 0; corner < 8; corner++) {
             VehicleVector point = collider.center().add(new VehicleVector((corner & 1) == 0 ? -half.coordinateX() : half.coordinateX(),
                     (corner & 2) == 0 ? -half.coordinateY() : half.coordinateY(), (corner & 4) == 0 ? -half.coordinateZ() : half.coordinateZ()));
             for (int axis = 0; axis < 3; axis++) if ((corner & (1 << axis)) == 0) {
                 double length = axis == 0 ? half.coordinateX() * 2 : axis == 1 ? half.coordinateY() * 2 : half.coordinateZ() * 2;
-                lines.add(new Line(point, point.add(axis(axis, length)), ink));
+                lines.add(new Line(alignment.toBody(point), alignment.toBody(point.add(axis(axis, length))), ink));
             }
         }
     }

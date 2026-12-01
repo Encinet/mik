@@ -8,7 +8,7 @@ pub(super) use maintenance::CacheMedia;
 pub(crate) use maintenance::{CacheCleanup, CacheState, CacheUsage};
 use mik_protocol::music::{MusicMediaDescriptor, MusicRepresentation, music_failure::Code};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{DirBuilder, File as LockFile, OpenOptions},
     io,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
@@ -141,9 +141,17 @@ struct Retired {
 }
 
 #[derive(Default)]
+pub(super) struct ReadyTracks {
+    pub revision: Uuid,
+    pub tracks: HashSet<Arc<TrackRef>>,
+}
+
+#[derive(Default)]
 struct Entries {
     tracks: HashMap<Arc<TrackRef>, Uuid>,
     live: HashMap<Uuid, Slot>,
+    // Shared by catalog requests until a complete version enters or leaves the cache.
+    ready: Option<Arc<ReadyTracks>>,
     retired: HashMap<Uuid, Retired>,
     charged: u64,
     rejected: VecDeque<(Uuid, Arc<TrackRef>, String)>,
@@ -151,6 +159,9 @@ struct Entries {
 
 impl Entries {
     fn insert(&mut self, entry: Arc<Entry>, charged: u64) {
+        if entry.complete() {
+            self.ready = None;
+        }
         self.tracks.insert(entry.track.clone(), entry.version);
         self.live.insert(entry.version, Slot { entry, charged });
         self.charged += charged;
@@ -158,6 +169,9 @@ impl Entries {
 
     fn retire(&mut self, version: Uuid) -> Option<Arc<Entry>> {
         let Slot { entry, charged } = self.live.remove(&version)?;
+        if entry.complete() {
+            self.ready = None;
+        }
         self.tracks.remove(&entry.track);
         if charged != 0 {
             if Arc::strong_count(&entry) > 1 {
@@ -441,15 +455,21 @@ impl Media {
         self.lease(entry, demand, wait, true).await
     }
 
-    pub async fn ready(&self) -> Vec<(TrackRef, Uuid)> {
-        self.entries
-            .lock()
-            .await
-            .live
-            .values()
-            .filter(|slot| slot.entry.complete())
-            .map(|slot| ((*slot.entry.track).clone(), slot.entry.version))
-            .collect()
+    pub async fn ready(&self) -> Arc<ReadyTracks> {
+        let mut entries = self.entries.lock().await;
+        let Entries { ready, live, .. } = &mut *entries;
+        ready
+            .get_or_insert_with(|| {
+                Arc::new(ReadyTracks {
+                    revision: Uuid::new_v4(),
+                    tracks: live
+                        .values()
+                        .filter(|slot| slot.entry.complete())
+                        .map(|slot| slot.entry.track.clone())
+                        .collect(),
+                })
+            })
+            .clone()
     }
 
     pub async fn version_source(&self, version: Uuid) -> Option<(Arc<TrackRef>, String)> {
@@ -621,6 +641,7 @@ impl Media {
                         let released = slot.charged - bytes;
                         slot.charged = bytes;
                         entries.charged -= released;
+                        entries.ready = None;
                         entry.progress.send_replace(Progress::Complete {
                             info: info.clone(),
                             bytes,

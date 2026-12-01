@@ -39,7 +39,6 @@ rand = "=0.10.4"
 thiserror = "=2.0.21"
 tempfile.workspace = true
 tantivy = { version = "=0.27.0", default-features = false, features = ["lz4-compression", "mmap"] }
-rayon = "=1.12.0"
 icu_segmenter = "=2.4.0"
 icu_casemap = "=2.4.0"
 unicode-normalization = "=0.1.26"

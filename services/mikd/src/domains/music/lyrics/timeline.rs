@@ -1,6 +1,6 @@
 use super::{Body, Cue, MAX_ENTRIES, MAX_LINE, MAX_TEXT};
 use regex::Regex;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 #[expect(clippy::expect_used, reason = "LRC patterns are source literals")]
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
@@ -22,48 +22,54 @@ pub(super) fn parse(text: &str, aligned: bool, duration: Option<u64>) -> Option<
     if text.len() > MAX_TEXT {
         return None;
     }
-    let trim = |line: &str| line.trim().trim_start_matches('\u{feff}').trim().to_owned();
-    let offset = text
+    let lines = text
         .lines()
-        .rev()
-        .find_map(|line| OFFSET.captures(&trim(line))?[1].parse::<i64>().ok())
-        .unwrap_or_default()
-        .clamp(-3_600_000, 3_600_000);
+        .map(|line| line.trim().trim_start_matches('\u{feff}').trim());
+    let offset = if aligned {
+        lines
+            .clone()
+            .rev()
+            .find_map(|line| OFFSET.captures(line)?[1].parse::<i64>().ok())
+            .unwrap_or_default()
+            .clamp(-3_600_000, 3_600_000)
+    } else {
+        0
+    };
     let mut plain = Vec::new();
     let mut timed = BTreeMap::<u64, String>::new();
-    for raw in text.lines().take(MAX_ENTRIES) {
-        let line = trim(raw);
-        let mut rest = line.as_str();
-        let mut tags = Vec::new();
+    let mut tags = Vec::new();
+    for mut rest in lines.take(MAX_ENTRIES) {
+        tags.clear();
         while let Some(tag) = TAG.captures(rest) {
-            let millis = millis(&tag).map(|time| (time + offset).max(0).unsigned_abs());
-            if let Some(millis) = millis {
-                tags.push(millis);
+            if aligned && let Some(time) = millis(&tag) {
+                tags.push((time + offset).max(0).unsigned_abs());
             }
             rest = rest[tag.get_match().end()..].trim_start();
         }
-        if META.is_match(rest) {
+        if (tags.is_empty() && !timed.is_empty()) || META.is_match(rest) {
             continue;
         }
-        let visible = bounded(&WORD.replace_all(rest, "").replace('\0', " "));
-        if !visible.is_empty() {
-            plain.push(visible.clone());
+        let mut text = WORD.replace_all(rest, "");
+        if text.contains('\0') {
+            text = Cow::Owned(text.replace('\0', " "));
         }
-        if aligned {
-            for time in tags {
-                if timed.len() >= MAX_ENTRIES && !timed.contains_key(&time) {
-                    break;
-                }
-                if duration.is_some_and(|duration| time >= duration) {
-                    continue;
-                }
-                let existing = timed.entry(time).or_default();
-                if existing.is_empty() {
-                    existing.clone_from(&visible);
-                } else if !visible.is_empty() && !existing.lines().any(|line| line == visible) {
-                    *existing = bounded(&format!("{existing}\n{visible}"));
-                }
+        let visible = bounded(&text, MAX_LINE);
+        for &time in &tags {
+            if timed.len() >= MAX_ENTRIES && !timed.contains_key(&time) {
+                break;
             }
+            if duration.is_some_and(|duration| time >= duration) {
+                continue;
+            }
+            append_line(timed.entry(time).or_default(), visible);
+        }
+        if timed.is_empty() {
+            if !visible.is_empty() {
+                plain.push(visible.to_owned());
+            }
+        } else if !plain.is_empty() {
+            // The first accepted timestamp rules out a plain-text fallback.
+            plain = Vec::new();
         }
     }
     if !timed.is_empty() {
@@ -89,10 +95,20 @@ pub(super) fn parse(text: &str, aligned: bool, duration: Option<u64>) -> Option<
     (!plain.is_empty()).then_some(Body::Text { lines: plain })
 }
 
-fn bounded(text: &str) -> String {
-    text[..text.floor_char_boundary(text.len().min(MAX_LINE))]
-        .trim()
-        .to_owned()
+fn bounded(text: &str, limit: usize) -> &str {
+    text[..text.floor_char_boundary(text.len().min(limit))].trim()
+}
+
+fn append_line(existing: &mut String, visible: &str) {
+    if existing.is_empty() {
+        existing.push_str(visible);
+    } else if !visible.is_empty() && !existing.lines().any(|line| line == visible) {
+        let suffix = bounded(visible, MAX_LINE.saturating_sub(existing.len() + 1));
+        if !suffix.is_empty() {
+            existing.push('\n');
+            existing.push_str(suffix);
+        }
+    }
 }
 
 fn millis(tag: &regex::Captures<'_>) -> Option<i64> {
@@ -102,7 +118,11 @@ fn millis(tag: &regex::Captures<'_>) -> Option<i64> {
     let minutes: i64 = tag[2].parse().ok()?;
     let seconds: i64 = tag[3].parse().ok()?;
     let fraction = tag.get(4).map_or("", |part| part.as_str());
-    let ms: i64 = format!("{fraction:0<3}").parse().ok()?;
+    let ms: i64 = fraction
+        .bytes()
+        .zip([100, 10, 1])
+        .map(|(digit, scale)| i64::from(digit - b'0') * scale)
+        .sum();
     (seconds < 60 && (tag.get(1).is_none() || minutes < 60))
         .then_some(((hours * 60 + minutes) * 60 + seconds) * 1000 + ms)
 }

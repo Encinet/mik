@@ -23,13 +23,22 @@ class MenuViewportLayoutTest {
         assertTrue(MenuViewportLayout.distance(new FloatingMenuFieldOfView(30)) > 2.8);
     }
 
-    @Test void focusingTheReaderCannotExemptAnOversizedSidebarFromTheCompleteViewport() {
+    @Test void anOversizedSidebarScalesTheCompletePageWithinThePhysicalViewport() {
         var root = UiTemplates.panoramicPanels("sheet", UiLength.ui(16),
                 UiTemplates.sidebar("sidebar", Ui.stack().size(new UiSize(100, 1000)).build()),
                 UiTemplates.sheet(UiTemplates.window("reader", Ui.text(Component.text("Read")).build()),
                         UiTemplates.toolbar("tools", Ui.button(Component.text("Back")).build())));
         var scene = MenuScene.screen("reader").viewport(new UiSize(1440, 2048)).content(root).build();
-        assertThrows(UiOverflowException.class, () -> SceneGeometry.measureBase(scene,1,FloatingMenuFieldOfView.DEFAULT,1,UiPalette.DEFAULT));
+        var layout = SceneGeometry.measureBase(scene,1,FloatingMenuFieldOfView.DEFAULT,1,UiPalette.DEFAULT);
+        assertTrue(layout.frame().size().height() >= 1000);
+        assertTrue(layout.frame().size().height() * UiSceneContent.WORLD_PER_UI
+                * MenuViewportLayout.scale(layout.layoutScale()) <= 3 + 1e-6);
+        // A fixed host and the author's logical limit still require every control to fit.
+        var fixed = new UiSize(1200,600);
+        assertThrows(UiOverflowException.class, () -> SceneGeometry.measureFixed(scene,1,FloatingMenuFieldOfView.DEFAULT,
+                1,UiPalette.DEFAULT,null,fixed));
+        assertThrows(UiOverflowException.class, () -> SceneGeometry.measureBase(scene.toBuilder().viewport(fixed).build(),
+                1,FloatingMenuFieldOfView.DEFAULT,1,UiPalette.DEFAULT));
     }
 
     @Test void optedInAspectBudgetsFrontContentAlongTheClientFieldOfView() {

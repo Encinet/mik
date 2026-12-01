@@ -16,6 +16,7 @@ import org.bukkit.entity.Player;
 import org.encinet.mik.feature.entertainment.music.catalog.MusicTrack;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService;
+import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService.OutputLoss;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxRhythmReadiness;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSettingsStore;
 import org.encinet.mik.feature.entertainment.music.device.MusicDevice;
@@ -109,7 +110,7 @@ public final class MusicRooms implements AutoCloseable {
         authorizeEntry(player, d);
         RhythmRoom room = rooms.get(device);
         if (room == null) {
-            UUID target = d.group() == null ? d.id() : d.group();
+            UUID target = d.playbackTargetId();
             MusicTrack current = devices.current(target);
             devices.suspendOutput(d);
             settings.writeExperienceMode(registry.block(d), JukeboxExperienceMode.RHYTHM);
@@ -217,27 +218,27 @@ public final class MusicRooms implements AutoCloseable {
         endInternal(room);
     }
     private void endInternal(RhythmRoom room) {
+        MusicDevice device = registry.snapshot().devices().get(room.device());
+        Jukebox box = device == null ? null : registry.block(device);
+        if (box != null) backend.stop(box.getBlock());
+        releaseRoom(room, box);
+    }
+    private void releaseRoom(RhythmRoom room, Jukebox box) {
         rooms.remove(room.device());
         for (RhythmRoom.Member member : room.members()) {
             Player p = Bukkit.getPlayer(member.player());
             if (p != null)
                 games.leaveRoomGame(p);
         }
-        MusicDevice d = registry.snapshot().devices().get(room.device());
-        if (d != null) {
-            Jukebox box = registry.block(d);
-            if (box != null) {
-                backend.stop(box.getBlock());
-                settings.writeExperienceMode(box, JukeboxExperienceMode.MUSIC);
-            }
-        }
+        if (box != null) settings.writeExperienceMode(box, JukeboxExperienceMode.MUSIC);
         songs.remove(room.device());
         publishAudience();
     }
-    public void unavailable(Location location) {
-        UUID id = find(location);
-        if (id != null)
-            endInternal(rooms.get(id));
+    public void outputInvalidated(Location location, UUID deviceId, OutputLoss loss) {
+        RhythmRoom room = rooms.get(deviceId);
+        if (room == null || loss == OutputLoss.RECORD_CHANGED) return;
+        MusicDevice device = devices.device(location, deviceId);
+        if (device != null) releaseRoom(room, loss == OutputLoss.UNLOADED ? registry.block(device) : null);
     }
     public JukeboxRhythmReadiness readiness(UUID device) {
         Jukebox box = registry.block(device(device));

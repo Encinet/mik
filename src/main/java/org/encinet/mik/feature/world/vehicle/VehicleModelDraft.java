@@ -27,6 +27,7 @@ final class VehicleModelDraft {
     private YamlConfiguration config;
     private String savedContent;
     private List<VehicleDefinition.Part> cachedParts;
+    private VehicleDefinition.Collider cachedBounds;
     private int historyBytes;
     private long revision;
     private int frameTurns;
@@ -40,6 +41,7 @@ final class VehicleModelDraft {
     }
 
     static VehicleModelDraft create(String id, VehicleDefinition.Kind kind) {
+        if (kind == VehicleDefinition.Kind.MOTORCYCLE) return imported(VehicleMotorcycle.model(id));
         VehicleDefinition.Part placeholder = part(VehicleDefinition.PartKind.BLOCK, "minecraft:air");
         YamlConfiguration config = VehicleStore.encodeDefinition(VehicleDefinition.preset(id, kind, List.of(placeholder),
                 new VehicleDefinition.Collider(new VehicleVector(0, 0.5, 0), new VehicleVector(0.5, 0.5, 0.5))));
@@ -59,6 +61,8 @@ final class VehicleModelDraft {
     UUID token() { return token; }
     long revision() { return revision; }
     int frameTurns() { return frameTurns; }
+    VehicleModelRotation rotation() { return VehicleStore.rotation(config); }
+    void rotation(VehicleModelRotation value) { mutate(next -> VehicleStore.putRotation(next, value)); }
     VehicleDefinition base() { return base; }
     String id() { return config.getString("id"); }
     String kind() { return config.getString("kind"); }
@@ -66,7 +70,10 @@ final class VehicleModelDraft {
     boolean dirty() { return savedContent == null || !savedContent.equals(config.saveToString()); }
     boolean canUndo() { return !history.isEmpty(); }
     boolean canRedo() { return !future.isEmpty(); }
-    String field(String name) { return String.valueOf(config.get(name)); }
+    String field(String name) {
+        if (name.equals("maximum-lean") && !config.contains(name)) return Double.toString(VehicleDefinition.parseKind(kind()).defaultLean);
+        return String.valueOf(config.get(name));
+    }
     VehicleVector vectorField(String name) {
         if (!VECTORS.contains(name)) throw new IllegalArgumentException("Unknown vector field: " + name);
         return new VehicleVector(config.getDouble(name + ".x"), config.getDouble(name + ".y"), config.getDouble(name + ".z"));
@@ -91,8 +98,22 @@ final class VehicleModelDraft {
     VehicleDefinition validate() { return VehicleStore.decodeDefinition(config); }
     void check(Consumer<VehicleModelDraft> edit) { edit.accept(new VehicleModelDraft(base, read(config.saveToString()))); }
     List<VehicleDefinition.Part> parts() {
-        if (cachedParts == null) cachedParts = VehicleStore.decodeParts(config);
+        if (cachedParts == null) {
+            cachedParts = VehicleStore.decodeParts(config);
+            cachedBounds = null;
+        }
         return cachedParts;
+    }
+
+    VehicleDefinition.Collider previewBounds() {
+        var parts = parts();
+        if (cachedBounds == null) {
+            try { cachedBounds = VehicleModel.bounds(parts); }
+            catch (IllegalArgumentException ignored) {
+                cachedBounds = new VehicleDefinition.Collider(VehicleVector.ZERO, new VehicleVector(2, 1, 2));
+            }
+        }
+        return cachedBounds;
     }
 
     void saved(VehicleDefinition definition) {
@@ -155,6 +176,7 @@ final class VehicleModelDraft {
             }
             putVector(next, "center-of-mass", VehicleEditorFacing.rebase(vectorField("center-of-mass"), quarterTurns));
             putVector(next, "inertia", VehicleEditorFacing.extents(vectorField("inertia"), quarterTurns));
+            VehicleStore.putRotation(next, rotation().rebase(quarterTurns));
             VehicleStore.decodeParts(next);
         }, Math.floorMod(frameTurns + quarterTurns, 4));
     }
@@ -199,6 +221,15 @@ final class VehicleModelDraft {
             if (ratios.isEmpty() || ratios.size() > 12) throw new IllegalArgumentException("Use 1..12 gears");
             mutate(next -> next.set(field, ratios));
         } else throw new IllegalArgumentException("Unknown editable field: " + field);
+    }
+
+    void addWorldParts(List<VehicleDefinition.Part> parts) {
+        var alignment = rotation();
+        if (alignment.equals(VehicleModelRotation.LEVEL)) addParts(parts);
+        else {
+            var inverse = new Matrix4f().rotation(new org.joml.Quaternionf(alignment.orientation().conjugate()));
+            addParts(parts.stream().map(part -> part.transformedBy(inverse)).toList());
+        }
     }
 
     void addParts(List<VehicleDefinition.Part> parts) {
@@ -260,14 +291,20 @@ final class VehicleModelDraft {
         });
     }
 
+    String seatName(int index) { return element(config, "seats", index).getString("name", ""); }
+    void seatName(int index, String value) {
+        String name = VehicleDefinition.Seat.cleanName(value);
+        mutate(next -> element(next, "seats", index).set("name", name.isEmpty() ? null : name));
+    }
+
     void seat(String operation, int index, VehicleVector value, boolean driver) {
-        if (operation.equals("add") && count("seats") >= 16) throw new IllegalArgumentException("At most 16 seats");
+        if (operation.equals("add") && count("seats") >= VehicleDefinition.MAX_SEATS) throw new IllegalArgumentException("At most 16 seats");
         if (!operation.equals("add")) element(config, "seats", index);
         if (value != null && value.length() > 24) throw new IllegalArgumentException("Seat exceeds 24 blocks");
         mutate(next -> {
             int target = operation.equals("add") ? count("seats") : index;
             if (operation.equals("add")) {
-                VehicleDefinition.Seat seat = new VehicleDefinition.Seat(value, value.add(new VehicleVector(1.5, 0, 0)), driver);
+                VehicleDefinition.Seat seat = new VehicleDefinition.Seat(value, value.add(rotation().toModel(new VehicleVector(1.5, 0, 0))), driver);
                 putVector(next, "seats." + target + ".position", seat.position());
                 putVector(next, "seats." + target + ".exit", seat.exit());
                 next.set("seats." + target + ".driver", driver);
@@ -280,14 +317,16 @@ final class VehicleModelDraft {
 
     void collider(String operation, int index, VehicleDefinition.Collider collider) {
         if (operation.equals("auto")) {
-            VehicleDefinition.Collider bounds = VehicleModel.bounds(parts());
-            mutate(next -> { next.set("colliders", null); putCollider(next, 0, bounds); });
+            mutate(next -> { next.set("collision-mode", "display"); next.createSection("colliders"); });
             return;
         }
         if (operation.equals("add") && count("colliders") >= 16) throw new IllegalArgumentException("At most 16 colliders");
         if (operation.equals("set")) element(config, "colliders", index);
         if (!Set.of("add", "set").contains(operation)) throw new IllegalArgumentException("collider add|set|auto|remove");
-        mutate(next -> putCollider(next, operation.equals("add") ? count("colliders") : index, collider));
+        mutate(next -> {
+            next.set("collision-mode", "custom");
+            putCollider(next, operation.equals("add") ? count("colliders") : index, collider);
+        });
     }
 
     void support(String operation, int index, VehicleVector value) {
@@ -307,6 +346,7 @@ final class VehicleModelDraft {
             for (String key : root(next, section).getKeys(false)) {
                 if (current++ != index) remaining.add(root(next, section).getConfigurationSection(key).getValues(true));
             }
+            if (section.equals("colliders") && remaining.isEmpty()) next.set("collision-mode", "display");
             next.set(section, null);
             next.createSection(section);
             for (int target = 0; target < remaining.size(); target++) {
@@ -367,7 +407,10 @@ final class VehicleModelDraft {
     }
 
     static VehicleDefinition.Part part(VehicleDefinition.PartKind kind, String payload) {
-        return new VehicleDefinition.Part(kind, payload, new Matrix4f(), VehicleDefinition.Animation.BODY,
+        return part(kind, payload, new Matrix4f());
+    }
+    static VehicleDefinition.Part part(VehicleDefinition.PartKind kind, String payload, Matrix4f matrix) {
+        return new VehicleDefinition.Part(kind, payload, matrix, VehicleDefinition.Animation.BODY,
                 "FIXED", "NONE", "CENTER", -1, -1, 0x40000000, 200, (byte) -1, false, false);
     }
     static VehicleVector vector(String input) {

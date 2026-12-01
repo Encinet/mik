@@ -66,14 +66,22 @@ final class IronElevatorController {
         PanelSnapshot { available = Map.copyOf(available); }
     }
     private static final class FloorChecks {
-        final IronElevatorCatalog.Result catalog;
+        IronElevatorCatalog.Result catalog;
         final FloatingMenuPage page;
         final Map<Integer,Boolean> states = new HashMap<>();
         IronElevatorTravelGroup group;
         IronElevatorWorkQueue.Task task;
         int index;
+        int remaining;
         FloorChecks(IronElevatorCatalog.Result catalog, FloatingMenuPage page) {
             this.catalog = catalog; this.page = page; index = page.fromIndex();
+            remaining = page.toIndex() - index;
+        }
+        void recheck(IronElevatorTravelGroup current, boolean refresh) {
+            if (refresh || group == null || !group.sameGeometry(current)) {
+                group = current;
+                remaining = page.toIndex() - page.fromIndex();
+            }
         }
         void cancel() { if (task != null) task.cancel(); task = null; }
     }
@@ -97,8 +105,10 @@ final class IronElevatorController {
             if (platform == null) resolving = new IronElevatorPlatform.Search(source);
         }
 
+        IronElevatorPlatform knownPlatform() { return platform == null ? previous : platform; }
+
         boolean contains(Block standing) {
-            IronElevatorPlatform known = platform == null ? previous : platform;
+            IronElevatorPlatform known = knownPlatform();
             return known == null ? source.equals(standing) : known.contains(standing);
         }
     }
@@ -217,7 +227,7 @@ final class IronElevatorController {
         return new Geometry(standing, platform, platform == null ? clock.getAsLong() : directory.measuredAt(standing), previous);
     }
 
-    private void renewGeometry(Visit visit, Block standing) {
+    private void renewGeometry(Player player, Visit visit, Block standing) {
         boolean continuing = visit.navigation.work != null && visit.navigation.query != null
                 && !(visit.navigation.query.routes.ready(1) && visit.navigation.query.routes.ready(-1));
         visit.geometry = geometry(standing, visit.geometry.platform);
@@ -226,7 +236,11 @@ final class IronElevatorController {
         visit.sample = null;
         visit.navigation.availability = null;
         visit.checkedTick = -1;
-        if (visit.panel.mount != null) visit.panel.mount.cancel();
+        if (visit.panel.mount != null) {
+            var plan = visit.panel.mount.result();
+            if (plan != null && !plan.valid()) presentation.clearPanel(player);
+            visit.panel.mount.cancel();
+        }
         visit.panel.mount = null;
         if (visit.panel.checks != null) { visit.panel.checks.cancel(); visit.panel.checks.group = null; }
         // The accepted input and an in-flight shared catalog outlive a geometry refresh.
@@ -271,7 +285,7 @@ final class IronElevatorController {
             boolean moved = !samePosition(visit.feet, feet);
             boolean expired = visit.geometry.platform != null && !fresh(visit.geometry);
             if (!refresh && !moved && !expired && (visit.navigation.work != null || visit.navigation.availability != null)) return;
-            if (expired) renewGeometry(visit, standing);
+            if (expired) renewGeometry(player, visit, standing);
             if (moved) {
                 visit.feet = feet.clone();
                 visit.sample = null;
@@ -313,8 +327,10 @@ final class IronElevatorController {
         visit.panel.subscription = directory.prepare(visit.geometry.source, visit.geometry.platform, queue, result -> {
             if (!valid(player, visit)) return;
             visit.panel.catalog = result;
-            if (visit.panel.checks != null && visit.panel.checks.catalog != result) {
-                visit.panel.checks.cancel(); visit.panel.checks = null;
+            var checks = visit.panel.checks;
+            if (checks != null && checks.catalog != result) {
+                if (checks.catalog.floors().equals(result.floors())) checks.catalog = result;
+                else { checks.cancel(); visit.panel.checks = null; }
             }
             requestPanelUpdate(player, visit);
         });
@@ -334,7 +350,7 @@ final class IronElevatorController {
             visit.navigation.work.priority(IronElevatorWorkQueue.HINT);
         }
         if (visit.geometry.platform != null && !fresh(visit.geometry))
-            renewGeometry(visit, IronElevatorTravelGroup.platformAt(player, player.getLocation()));
+            renewGeometry(player, visit, IronElevatorTravelGroup.platformAt(player, player.getLocation()));
         Geometry geometry = visit.geometry;
         if (geometry.resolving != null) {
             if (!geometry.resolving.step()) return false;
@@ -402,11 +418,13 @@ final class IronElevatorController {
 
     private void publishPanel(Player player, Visit visit) {
         Geometry geometry = visit.geometry;
-        if (!valid(player,visit) || geometry.platform == null || !fresh(geometry) || visit.navigation.trip() != null
+        if (!valid(player,visit) || visit.navigation.trip() != null
                 || visit.panel.catalog == null || visit.panel.catalog.floors().size() < 2) {
             presentation.clearPanel(player);
             return;
         }
+        // Keep the previous physical mount while the same visit's replacement is measured.
+        if (!fresh(geometry)) return;
         if (visit.panel.mount == null || !visit.panel.mount.completed()) {
             if (visit.panel.mount == null || !visit.panel.mount.active())
                 visit.panel.mount = placement.prepare(geometry.platform,queue,_ -> {
@@ -415,18 +433,16 @@ final class IronElevatorController {
                 });
             return;
         }
-        var mount = visit.panel.mount;
-        var plan = mount.result();
+        var plan = visit.panel.mount.result();
         if (plan == null) { presentation.clearPanel(player); return; }
         var group = measure(player,visit,false);
         if (group == null) { presentation.clearPanel(player); return; }
         refreshFloorChecks(player,visit,group);
         var checks = visit.panel.checks;
-        Map<Integer,Boolean> states = checks == null || checks.catalog != visit.panel.catalog || checks.group == null
-                || !checks.group.sameGeometry(group) ? Map.of() : checks.states;
-        presentation.panel(player,new PanelSnapshot(visit,geometry.platform,visit.panel.catalog,plan,states,
-                viewer -> visits.get(viewer.getUniqueId()) == visit && visit.geometry == geometry
-                        && visit.panel.mount == mount && valid(viewer,visit) && plan.valid()));
+        Map<Integer,Boolean> states = checks == null ? Map.of() : checks.states;
+        var source = geometry.platform;
+        presentation.panel(player,new PanelSnapshot(visit,source,visit.panel.catalog,plan,states,
+                viewer -> valid(viewer,visit) && source.equals(visit.geometry.knownPlatform()) && plan.valid()));
     }
 
     void selectFloor(Player player, Object token, int height) {
@@ -455,21 +471,13 @@ final class IronElevatorController {
     private void refreshFloorChecks(Player player, Visit visit, IronElevatorTravelGroup group) {
         var checks = visit.panel.checks;
         if (checks == null || checks.catalog != visit.panel.catalog) return;
-        if (checks.group != null && checks.group.sameGeometry(group) && !visit.navigation.refresh) {
-            startFloorChecks(player,visit);
-            return;
-        }
-        checks.cancel();
-        checks.group = group;
-        checks.states.clear();
-        checks.index = checks.page.fromIndex();
+        checks.recheck(group, visit.navigation.refresh);
         startFloorChecks(player,visit);
-        requestPanelUpdate(player,visit);
     }
 
     private void startFloorChecks(Player player, Visit visit) {
         var checks = visit.panel.checks;
-        if (checks == null || checks.task != null || checks.index >= checks.page.toIndex()) return;
+        if (checks == null || checks.task != null || checks.remaining == 0) return;
         checks.task = queue.submit(IronElevatorWorkQueue.HINT,() -> {
             try {
                 boolean complete = progressFloorChecks(player,visit,checks);
@@ -487,13 +495,12 @@ final class IronElevatorController {
                 || !valid(player,visit) || visit.geometry.platform == null) return true;
         var group = measure(player,visit,false);
         if (group == null) return true;
-        if (checks.group == null || !checks.group.sameGeometry(group)) {
-            checks.group = group; checks.states.clear(); checks.index = checks.page.fromIndex();
-        }
-        var level = checks.catalog.floors().get(checks.index).level();
-        checks.states.put(level.height(),level.height() != visit.geometry.platform.height() && group.landing(level) != null);
-        requestPanelUpdate(player,visit);
-        return ++checks.index >= checks.page.toIndex();
+        checks.recheck(group, false);
+        var level = checks.catalog.floors().get(checks.index++).level();
+        boolean available = level.height() != visit.geometry.platform.height() && group.landing(level) != null;
+        if (!Objects.equals(checks.states.put(level.height(),available),available)) requestPanelUpdate(player,visit);
+        if (checks.index == checks.page.toIndex()) checks.index = checks.page.fromIndex();
+        return --checks.remaining == 0;
     }
 
     boolean requestJump(Player player, Location origin) {

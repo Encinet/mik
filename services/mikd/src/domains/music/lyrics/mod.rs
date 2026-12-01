@@ -58,14 +58,14 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Cue {
     start_ms: u64,
     end_ms: Option<u64>,
     text: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Body {
     Text { lines: Vec<String> },
@@ -81,7 +81,7 @@ impl Body {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Track {
     role: Kind,
     language_tag: Option<String>,
@@ -90,13 +90,14 @@ struct Track {
 }
 
 struct Document {
-    tracks: Vec<Track>,
+    revision: [u8; 32],
+    tracks: Vec<Arc<Track>>,
 }
 struct Ticket {
     document: Arc<Document>,
     expires: Instant,
 }
-type Candidates = Result<Arc<Vec<Track>>, Code>;
+type Candidates = Result<Vec<Arc<Track>>, Code>;
 type Fetch = (Instant, watch::Receiver<Option<Candidates>>);
 type Embedded = (Arc<str>, Option<u64>);
 
@@ -201,6 +202,15 @@ impl LyricsService {
         self.jobs.wait().await;
     }
 
+    pub(super) fn prune_expired(&self, now: Instant) {
+        if let Ok(mut tickets) = self.tickets.lock() {
+            tickets.retain(|_, ticket| ticket.expires > now);
+        }
+        if let Ok(mut fetches) = self.fetches.lock() {
+            fetches.retain(|_, (expires, _)| *expires > now);
+        }
+    }
+
     pub async fn execute(
         &self,
         service: &Service,
@@ -226,9 +236,10 @@ impl LyricsService {
     async fn lookup(&self, service: &Service, version: Uuid) -> io::Result<LyricsResult> {
         let local = service.library.lyrics(version)?;
         let is_local = local.is_some();
-        let (mut candidates, embedded) = self.saved_tracks(version, local).await?;
+        let (overrides, embedded) = self.saved_tracks(version, local).await?;
+        let mut candidates: Vec<_> = overrides.into_iter().map(Arc::new).collect();
         if is_local {
-            candidates.extend(embedded);
+            candidates.extend(embedded.map(Arc::new));
         } else {
             let origin = if let Some(media) = &service.media {
                 media.version_source(version).await
@@ -238,7 +249,7 @@ impl LyricsService {
             let (key, provider) = origin.ok_or_else(|| failure(Code::VersionGone))?;
             if let Some(source) = &service.source {
                 match self.remote(version, source.clone(), key, provider) {
-                    Ok(Some(tracks)) => candidates.extend(tracks.iter().cloned()),
+                    Ok(Some(tracks)) => candidates.extend(tracks),
                     Ok(None) => {
                         if candidates.is_empty() {
                             return Ok(result(State::Pending, Vec::new(), None));
@@ -260,12 +271,11 @@ impl LyricsService {
             return Ok(result(State::Empty, Vec::new(), None));
         }
         let tracks = seen.into_values().take(MAX_TRACKS).collect::<Vec<_>>();
-        let revision = hex::encode(Sha256::digest(
-            serde_json::to_vec(&tracks).map_err(io::Error::other)?,
-        ));
+        let revision =
+            Sha256::digest(serde_json::to_vec(&tracks).map_err(io::Error::other)?).into();
         let mut header = LyricsDocument {
             media_version: version.simple().to_string(),
-            revision,
+            revision: hex::encode(revision),
             ..Default::default()
         };
         for (key, track) in (1_u32..).zip(&tracks) {
@@ -283,16 +293,26 @@ impl LyricsService {
             .tickets
             .lock()
             .map_err(|_| io::Error::other("music state lock unavailable"))?;
-        tickets.retain(|_, ticket| ticket.expires > Instant::now());
+        let now = Instant::now();
         if tickets.len() == TICKETS {
-            return Err(failure(Code::Busy));
+            tickets.retain(|_, ticket| ticket.expires > now);
+            if tickets.len() == TICKETS {
+                return Err(failure(Code::Busy));
+            }
         }
+        let document = tickets
+            .values()
+            .find(|ticket| ticket.document.revision == revision)
+            .map_or_else(
+                || Arc::new(Document { revision, tracks }),
+                |ticket| ticket.document.clone(),
+            );
         let id = Uuid::new_v4();
         tickets.insert(
             id,
             Ticket {
-                document: Arc::new(Document { tracks }),
-                expires: Instant::now() + TTL,
+                document,
+                expires: now + TTL,
             },
         );
         Ok(result(
@@ -336,13 +356,14 @@ impl LyricsService {
         source: super::Source,
         key: Arc<super::TrackRef>,
         provider: String,
-    ) -> io::Result<Option<Arc<Vec<Track>>>> {
+    ) -> io::Result<Option<Vec<Arc<Track>>>> {
         let response = {
             let mut fetches = self
                 .fetches
                 .lock()
                 .map_err(|_| io::Error::other("music state lock unavailable"))?;
-            fetches.retain(|_, (expires, _)| *expires > Instant::now());
+            let now = Instant::now();
+            fetches.retain(|_, (expires, _)| *expires > now);
             if let Some((_, response)) = fetches.get(&version) {
                 let current = response.borrow().clone();
                 // Surface a completed error once, then allow a later lookup to try again.
@@ -375,13 +396,13 @@ impl LyricsService {
                             input.provider = provider;
                             let text = source.lyrics(&key, &input).await.map_err(|_| Code::Unavailable)?;
                             let tracks = [(Kind::Original, text.original), (Kind::Translation, text.translation), (Kind::Pronunciation, text.romanization)]
-                                .into_iter().filter_map(|(role, text)| Some(Track { role, language_tag: None, body: timeline::parse(&text, false, None)? })).collect();
-                            Ok(Arc::new(tracks))
+                                .into_iter().filter_map(|(role, text)| Some(Arc::new(Track { role, language_tag: None, body: timeline::parse(&text, false, None)? }))).collect();
+                            Ok(tracks)
                         } => result,
                     };
                     tx.send_replace(Some(candidates));
                 });
-                fetches.insert(version, (Instant::now() + TTL, rx));
+                fetches.insert(version, (now + TTL, rx));
                 None
             }
         };

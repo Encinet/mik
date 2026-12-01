@@ -118,6 +118,7 @@ public final class VehicleModule implements Listener {
 
     public void enable() {
         if (enabled) return;
+        VehicleDisplayGeometry.load();
         try {
             settings = VehicleSettings.load(plugin.getDataFolder().toPath().resolve("vehicles.yml"));
             Map<String, VehicleDefinition> loadedDefinitions = store.loadDefinitions();
@@ -445,7 +446,7 @@ public final class VehicleModule implements Listener {
         if (instance.body.definition.seats().get(seat).driver()) {
             VehicleBody body = instance.body;
             if (body.fuel > 0 && body.health > 0) body.engineRunning = true;
-            if (body.definition.kind() == VehicleDefinition.Kind.CAR && body.transmission.selector == VehicleTransmission.Selector.P)
+            if (body.definition.kind().hasGearbox() && body.transmission.selector == VehicleTransmission.Selector.P)
                 body.transmission.select(VehicleTransmission.Selector.D, body.localVelocity().coordinateZ(), body.definition.engine());
             player.sendMessage(language.text(player, Message.VEHICLE_MENU_LABEL, NamedTextColor.AQUA, "boarded"));
         }
@@ -599,8 +600,7 @@ public final class VehicleModule implements Listener {
                 Location from = location(instance);
                 VehicleWorld world = world(instance);
                 boolean contact = false;
-                double radius = body.definition.colliders().stream().mapToDouble(collider ->
-                        collider.center().subtract(body.definition.centerOfMass()).length() + collider.halfSize().length()).max().orElse(1);
+                double radius = body.collisionRadius;
                 int substeps = Math.clamp((int) Math.ceil((body.velocity.length() + body.angularVelocity.length() * radius) * 0.05 / 0.2), 5, 20);
                 for (int step = 0; step < substeps; step++) {
                     world.move(body, physics.step(body, input, world, 0.05 / substeps));
@@ -703,8 +703,7 @@ public final class VehicleModule implements Listener {
         List<VehicleCollision.Box> obstacles = new ArrayList<>();
         for (VehicleInstance other : vehicles) if (!other.id.equals(instance.id) && other.worldId.equals(instance.worldId)
                 && other.body.origin().subtract(instance.body.origin()).length() < 72)
-            for (VehicleDefinition.Collider collider : other.body.definition.colliders())
-                obstacles.add(VehicleCollision.Box.body(collider, other.body.origin(), other.body.orientation));
+            obstacles.addAll(other.body.boxes(other.body.orientation));
         return new VehicleWorld(world, obstacles);
     }
 
@@ -728,7 +727,26 @@ public final class VehicleModule implements Listener {
         if (event.getHand() != EquipmentSlot.HAND || !event.getPlayer().hasPermission("mik.vehicle.use") || mounts.containsKey(event.getPlayer().getUniqueId())) return;
         VehicleInstance instance = instances.get(id);
         if (instance == null) return;
-        try { enter(event.getPlayer(), instance, !event.getPlayer().isSneaking()); }
+        // Interaction entities have square, axis-aligned footprints. Resolve the actual visible target along the view ray.
+        var player = event.getPlayer();
+        var eye = player.getEyeLocation();
+        var direction = eye.getDirection();
+        var start = vector(eye);
+        var ray = new VehicleVector(direction.getX(), direction.getY(), direction.getZ());
+        double reach = player.getAttribute(org.bukkit.attribute.Attribute.ENTITY_INTERACTION_RANGE).getValue();
+        var wall = player.getWorld().rayTraceBlocks(eye, direction, reach, org.bukkit.FluidCollisionMode.NEVER, true);
+        double nearest = wall == null ? reach : wall.getHitPosition().distance(eye.toVector());
+        VehicleInstance target = null;
+        for (var candidate : instances.values()) {
+            if (candidate.entities == null || !candidate.worldId.equals(instance.worldId)
+                    || candidate.body.position.subtract(start).length() > nearest + candidate.body.collisionRadius) continue;
+            for (var box : candidate.body.boxes(candidate.body.orientation)) {
+                double distance = box.ray(start, ray, nearest);
+                if (distance <= nearest) { nearest = distance; target = candidate; }
+            }
+        }
+        if (target == null) return;
+        try { enter(player, target, !player.isSneaking()); }
         catch (IllegalArgumentException exception) { event.getPlayer().sendMessage(language.text(event.getPlayer(), Message.VEHICLE_ERROR, NamedTextColor.RED, exception.getMessage())); }
     }
 
@@ -740,7 +758,11 @@ public final class VehicleModule implements Listener {
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onMount(EntityMountEvent event) {
-        if (excludedSource(event.getEntity()) || modelEditor.isPreview(event.getMount())) { event.setCancelled(true); return; }
+        if (excludedSource(event.getEntity())) { event.setCancelled(true); return; }
+        if (modelEditor.isPreview(event.getMount())) {
+            if (!modelEditor.ownsFittingMount(event.getEntity(), event.getMount())) event.setCancelled(true);
+            return;
+        }
         UUID id = vehicleId(event.getMount());
         if (id == null) return;
         if (!(event.getEntity() instanceof Player player)) { event.setCancelled(true); return; }
@@ -781,7 +803,7 @@ public final class VehicleModule implements Listener {
         var instance = shortcutVehicle(event.getPlayer());
         if (instance == null) return;
         var body = instance.body;
-        if (body.definition.kind() == VehicleDefinition.Kind.CAR) {
+        if (body.definition.kind().hasGearbox()) {
             if (body.transmission.mode != VehicleTransmission.Mode.MANUAL) return;
             VehicleControls.stepGear(body, direction);
         } else VehicleControls.adjustThrottle(body, direction);
@@ -791,6 +813,7 @@ public final class VehicleModule implements Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onSwap(PlayerSwapHandItemsEvent event) {
         Player player = event.getPlayer();
+        if (modelEditor.lowerSeat(player)) { event.setCancelled(true); return; }
         if (player.isSneaking()) return;
         var instance = shortcutVehicle(player);
         if (instance == null) return;
@@ -812,9 +835,9 @@ public final class VehicleModule implements Listener {
         if (vehicleId(event.getEntity()) != null) event.setCancelled(true);
     }
     @EventHandler public void onQuit(PlayerQuitEvent event) { menu.forget(event.getPlayer().getUniqueId()); modelEditor.forget(event.getPlayer()); detach(event.getPlayer()); selections.remove(event.getPlayer().getUniqueId()); origins.remove(event.getPlayer().getUniqueId()); hudHidden.remove(event.getPlayer().getUniqueId()); if (axiomGizmos != null) axiomGizmos.forgetViewer(event.getPlayer().getUniqueId()); }
-    @EventHandler public void onDeath(PlayerDeathEvent event) { detach(event.getEntity()); }
+    @EventHandler public void onDeath(PlayerDeathEvent event) { modelEditor.clearPreview(event.getEntity().getUniqueId()); detach(event.getEntity()); }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onTeleport(PlayerTeleportEvent event) { menu.cancelPick(event.getPlayer().getUniqueId()); modelEditor.clearPreview(event.getPlayer().getUniqueId()); if (mounts.containsKey(event.getPlayer().getUniqueId())) detach(event.getPlayer()); }
+    public void onTeleport(PlayerTeleportEvent event) { menu.cancelPick(event.getPlayer().getUniqueId()); modelEditor.teleported(event.getPlayer(), event.getCause()); if (mounts.containsKey(event.getPlayer().getUniqueId())) detach(event.getPlayer()); }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onChunkUnload(ChunkUnloadEvent event) {
         modelEditor.unload(event.getWorld(), event.getChunk().getX(), event.getChunk().getZ());
@@ -891,7 +914,10 @@ public final class VehicleModule implements Listener {
     }
     private static Location location(VehicleVector vector, World world) { return new Location(world, vector.coordinateX(), vector.coordinateY(), vector.coordinateZ()); }
     private void validatePayloads(Iterable<VehicleDefinition> loaded) {
-        for (VehicleDefinition definition : loaded) validateParts(definition.parts());
+        for (VehicleDefinition definition : loaded) {
+            validateParts(definition.parts());
+            if (definition.colliders().isEmpty()) new VehicleHull(definition);
+        }
     }
 
     private void validateParts(List<VehicleDefinition.Part> parts) {

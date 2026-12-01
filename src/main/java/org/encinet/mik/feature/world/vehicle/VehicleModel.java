@@ -73,6 +73,19 @@ final class VehicleModel {
     }
 
     static VehicleDefinition.Collider bounds(List<VehicleDefinition.Part> parts) {
+        var solids = new ArrayList<VehicleCollision.Box>();
+        for (var part : parts) {
+            var transform = part.transform();
+            if (Math.abs(transform.determinant3x3()) < 1.0E-12) continue;
+            for (var box : VehicleDisplayGeometry.vanilla().part(part)) solids.add(box.transformed(transform));
+        }
+        if (solids.isEmpty()) throw new IllegalArgumentException("Model has no solid display geometry");
+        var bounds = VehicleCollision.Box.enclosing(solids);
+        return new VehicleDefinition.Collider(bounds.center(), bounds.extent());
+    }
+
+    /** Earlier blueprints stored one axis-aligned envelope around unit displays, rounded to at least half a block. */
+    static boolean wasDefaultCollider(VehicleDefinition.Collider collider, List<VehicleDefinition.Part> parts) {
         Vector3f minimum = new Vector3f(Float.POSITIVE_INFINITY);
         Vector3f maximum = new Vector3f(Float.NEGATIVE_INFINITY);
         boolean found = false;
@@ -88,11 +101,11 @@ final class VehicleModel {
                 maximum.max(point);
             }
         }
-        if (!found) throw new IllegalArgumentException("At least one block or item display required");
+        if (!found) return false;
         VehicleVector center = new VehicleVector((minimum.x + maximum.x) / 2, (minimum.y + maximum.y) / 2,
                 (minimum.z + maximum.z) / 2);
         VehicleVector half = new VehicleVector(Math.max(0.25, (maximum.x - minimum.x) / 2),
                 Math.max(0.25, (maximum.y - minimum.y) / 2), Math.max(0.25, (maximum.z - minimum.z) / 2));
-        return new VehicleDefinition.Collider(center, half);
+        return collider.center().equals(center) && collider.halfSize().equals(half);
     }
 }

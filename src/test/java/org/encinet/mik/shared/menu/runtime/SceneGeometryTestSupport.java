@@ -68,8 +68,8 @@ public final class SceneGeometryTestSupport {
 
     /** Fixed geometry fixtures exercise projection before a host assigns its primary reading budget. */
     public static SceneGeometry naturalGeometry(MenuScene scene, double typography, FloatingMenuFieldOfView fov, double scale) {
-        var base = SceneGeometry.measureBase(scene, typography, fov, scale, UiPalette.DEFAULT, null, scene.viewport());
-        return base.withPopover(scene, typography, fov, scale, UiPalette.DEFAULT,
+        var base = SceneGeometry.measureFixed(scene, typography, fov, scale, UiPalette.DEFAULT, null, scene.viewport());
+        return base.withPopover(scene, typography, fov, UiPalette.DEFAULT,
                 MenuReadingParameters.estimated(base.bounds(), fov, scale));
     }
 
@@ -87,9 +87,9 @@ public final class SceneGeometryTestSupport {
         return MenuWorldPresentation.prepare(new MenuPresentation(),surface,scene,typography,UiPalette.DEFAULT,MenuEntityBudget.LIMIT).anchor().orElseThrow().origin();
     }
 
-    /** The production pre-layout reading constraints, before any world obstacle adaptation. */
+    /** The preferred reading viewport before whole-page fitting or world obstacle adaptation. */
     public static UiFrame readableFrame(MenuScene scene, double typography, FloatingMenuFieldOfView fov, double scale) {
-        return SceneGeometry.measureBase(scene, typography, fov, scale, org.encinet.mik.shared.menu.ui.UiPalette.DEFAULT, null,
+        return SceneGeometry.measureFixed(scene, typography, fov, scale, UiPalette.DEFAULT, null,
                 MenuViewportLayout.viewport(scene.viewport(), fov, scale)).frame();
     }
 

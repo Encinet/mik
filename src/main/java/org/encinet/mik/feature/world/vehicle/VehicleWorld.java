@@ -60,12 +60,30 @@ final class VehicleWorld implements VehiclePhysics.Environment {
         return world.isChunkLoaded(((int) Math.floor(point.coordinateX())) >> 4, ((int) Math.floor(point.coordinateZ())) >> 4);
     }
 
+    VehicleVector groundPlacement(VehicleBody body, double feetY) {
+        var origin = body.origin();
+        if (!loaded(origin) || feetY < world.getMinHeight() || feetY + 1 >= world.getMaxHeight()) return origin;
+        var boxes = body.boxes(body.orientation);
+        double bottom = boxes.stream().mapToDouble(box -> box.center().coordinateY() - box.extent().coordinateY()).min().orElseThrow();
+        // Start the lowest visible part one block above the player's feet and lower the entire compound shape.
+        var lift = new VehicleVector(0, feetY + 1 - bottom, 0);
+        var drop = new VehicleVector(0, -5, 0);
+        double first = Double.POSITIVE_INFINITY;
+        for (var box : boxes) {
+            var start = new VehicleCollision.Box(box.center().add(lift), box.halfSize(), box.axes());
+            for (var obstacle : obstacles(start, drop)) {
+                var hit = VehicleCollision.sweep(start, drop, obstacle);
+                if (hit != null && hit.normal().coordinateY() > .5) first = Math.min(first, hit.fraction());
+            }
+        }
+        return Double.isFinite(first) ? origin.add(lift).add(drop.multiply(first)) : origin;
+    }
+
     boolean clear(VehicleBody body) {
-        for (VehicleDefinition.Collider collider : body.definition.colliders()) {
-            VehicleCollision.Box box = VehicleCollision.Box.body(collider, body.origin(), body.orientation);
+        for (var box : body.boxes(body.orientation)) {
             for (VehicleCollision.Box obstacle : obstacles(box, VehicleVector.ZERO)) {
                 VehicleCollision.Hit hit = VehicleCollision.sweep(box, VehicleVector.ZERO, obstacle);
-                if (hit != null && hit.penetration() > 0.02) return false;
+                if (hit != null && hit.penetration() > 0.001) return false;
             }
         }
         return true;
@@ -75,25 +93,27 @@ final class VehicleWorld implements VehiclePhysics.Environment {
         VehicleVector remaining = motion.displacement();
         Quaterniond oldOrientation = new Quaterniond(body.orientation);
         body.orientation.set(motion.orientation());
+        var shape = body.hull.local(body);
+        var previousHull = motion.previousHull() == null ? shape : motion.previousHull();
         for (int iteration = 0; iteration < 4; iteration++) {
             VehicleCollision.Hit first = null;
-            for (VehicleDefinition.Collider collider : body.definition.colliders()) {
-                VehicleCollision.Box box = VehicleCollision.Box.body(collider, body.origin(), body.orientation);
-                VehicleCollision.Box old = VehicleCollision.Box.body(collider,
-                        body.position.subtract(body.definition.centerOfMass().rotate(oldOrientation)), oldOrientation);
+            var boxes = body.placed(shape, body.orientation);
+            var previous = previousHull == shape && body.orientation.equals(oldOrientation) ? boxes : body.placed(previousHull, oldOrientation);
+            for (int index = 0; index < boxes.size(); index++) {
+                var box = boxes.get(index);
+                var old = previous.get(index);
                 VehicleVector minimum = minimum(box.center().subtract(box.extent()), old.center().subtract(old.extent()));
                 VehicleVector maximum = maximum(box.center().add(box.extent()), old.center().add(old.extent()));
                 VehicleCollision.Box broad = VehicleCollision.Box.axisAligned(minimum, maximum);
                 for (VehicleCollision.Box obstacle : obstacles(broad, remaining)) {
                     VehicleCollision.Hit hit = VehicleCollision.sweep(box, remaining, obstacle);
-                    VehicleCollision.Hit oldHit = VehicleCollision.sweep(old, remaining, obstacle);
+                    VehicleCollision.Hit oldHit = previous == boxes ? hit : VehicleCollision.sweep(old, remaining, obstacle);
                     if (oldHit != null && (hit == null || oldHit.fraction() < hit.fraction())) hit = oldHit;
                     if (hit != null && (first == null || hit.fraction() < first.fraction()
                             || hit.fraction() == first.fraction() && hit.penetration() > first.penetration())) first = hit;
                 }
             }
             if (first == null) { body.position = body.position.add(remaining); return; }
-            body.blocked = true;
             body.position = body.position.add(remaining.multiply(Math.max(0, first.fraction() - 0.001)))
                     .add(first.normal().multiply(Math.min(0.5, first.penetration()) + 0.001));
             double impact = body.velocity.dot(first.normal());
@@ -101,8 +121,12 @@ final class VehicleWorld implements VehiclePhysics.Environment {
                 body.health = Math.max(0, body.health - Math.max(0, -impact - 4) * 0.7);
                 body.velocity = body.velocity.subtract(first.normal().multiply(impact));
             }
-            if (first.normal().coordinateY() > 0.5) body.grounded = true;
+            if (first.normal().coordinateY() > 0.5) {
+                body.grounded = true;
+                if (impact < -4) body.blocked = true;
+            }
             else {
+                body.blocked = true;
                 body.angularVelocity = body.angularVelocity.multiply(0.75);
                 body.orientation.set(oldOrientation);
             }

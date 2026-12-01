@@ -50,6 +50,17 @@ class VehicleEditorFacingTest {
         assertEquals(VehicleFixtures.definition(VehicleDefinition.Kind.PLANE), source);
     }
 
+    @Test void selectingANewFrontPreservesAlignedGeometryEvenAtQuarterTurnPitchOrRoll() {
+        var point = new VehicleVector(1, .7, -1.4);
+        for (double pitch : new double[]{0, 45, -90, 90}) for (double roll : new double[]{12, -90, 90}) {
+            var alignment = new VehicleModelRotation(pitch, 27, roll);
+            for (int side = 1; side <= 3; side++) {
+                var changed = alignment.rebase(side).toBody(VehicleEditorFacing.rebase(point, side));
+                assertEquals(0, changed.subtract(VehicleEditorFacing.rebase(alignment.toBody(point), side)).length(), 1.0E-8);
+            }
+        }
+    }
+
     @Test void completeTurnsDoNotAccumulateRoundingAndAnIncompleteDraftCanStillChooseItsFront() {
         var source = VehicleFixtures.definition(VehicleDefinition.Kind.CAR);
         var draft = new VehicleModelDraft(source);

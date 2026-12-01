@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -19,6 +20,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
+import org.encinet.mik.feature.entertainment.music.device.JukeboxIdentity;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSettingsStore;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxSoundSettings;
 import org.encinet.mik.feature.entertainment.music.catalog.MusicTrack;
@@ -65,10 +67,10 @@ public class JukeboxPlaybackService
     private volatile Map<Location, Set<UUID>> outputListeners = Map.of();
     private volatile BiPredicate<Location, UUID> audiencePolicy = (_, _) -> true;
     private boolean audienceRefreshQueued;
-    private volatile PhysicalStarted physicalStarted = (_, _, _) -> {};
+    private volatile PhysicalStarted physicalStarted = (_, _, _, _) -> {};
     @FunctionalInterface
     public interface PhysicalStarted {
-        void started(Location location, MusicTrack track, UUID actor);
+        void started(Location location, UUID deviceId, MusicTrack track, UUID actor);
     }
     public void setPhysicalStarted(PhysicalStarted listener) {
         physicalStarted = listener;
@@ -83,14 +85,28 @@ public class JukeboxPlaybackService
                 ? new PhysicalPlayback(playback.attempt.id(), playback.music,
                         playback.attempt.session() == null ? null : playback.attempt.session().mediaVersion()) : null;
     }
-    private volatile CompletionListener completionListener = (_, _, _) -> {};
+    private volatile CompletionListener completionListener = (_, _, _, _) -> {};
     @FunctionalInterface
     public interface CompletionListener {
-        void ended(Location location, MusicTrack track, Throwable failure);
+        void ended(Location location, UUID deviceId, MusicTrack track, Throwable failure);
     }
     public void setCompletionListener(CompletionListener listener) {
         completionListener = listener;
     }
+
+    public enum OutputLoss { REPLACED, UNLOADED, RECORD_CHANGED }
+
+    @FunctionalInterface
+    public interface OutputInvalidated {
+        void invalidated(Location location, UUID deviceId, OutputLoss reason);
+    }
+
+    private OutputInvalidated outputInvalidated = (_, _, _) -> {};
+
+    public void setOutputInvalidated(OutputInvalidated listener) {
+        outputInvalidated = java.util.Objects.requireNonNull(listener);
+    }
+
     public void setOutputAudience(BiPredicate<Location, UUID> filter) {
         audiencePolicy = filter;
     }
@@ -108,13 +124,15 @@ public class JukeboxPlaybackService
 
     public void refreshOutputAudience() {
         if (!enabled.get()) return;
+        // A missing physical source can stop other outputs in its group.
+        playbacks.values().forEach(this::validateOutput);
         Map<Location, Set<UUID>> listeners = new HashMap<>();
         Map<JukeboxPlaybackGroup, Map<UUID, NearestOutput>> groups = new HashMap<>();
         for (Playback playback : playbacks.values()) {
             if (playback.stopped.get() || playback.finishing.get() || playback.attempt.session() == null) continue;
             Location location = playback.location;
             listeners.put(location, new HashSet<>());
-            if (playback.settings.volumePercent() == 0 || !location.isChunkLoaded()) continue;
+            if (playback.settings.volumePercent() == 0) continue;
             var candidates = groups.computeIfAbsent(playback.attempt.group(), _ -> new HashMap<>());
             double maximum = playback.settings.rangeBlocks();
             for (Player player : location.getWorld().getNearbyPlayers(location, maximum)) {
@@ -135,6 +153,30 @@ public class JukeboxPlaybackService
         listeners.replaceAll((_, ids) -> Set.copyOf(ids));
         outputListeners = Map.copyOf(listeners);
         lyricDisplay.refresh(outputListeners);
+    }
+
+    /** Catch replacements while the chunk is still readable, even if its jukebox tile is already gone. */
+    public void validateOutputs(Chunk unloading) {
+        UUID world = unloading.getWorld().getUID();
+        for (Playback playback : playbacks.values()) {
+            JukeboxKey key = playback.key;
+            if (key.world().equals(world) && (key.x() >> 4) == unloading.getX() && (key.z() >> 4) == unloading.getZ())
+                validateOutput(playback);
+        }
+    }
+
+    private boolean validateOutput(Playback playback) {
+        OutputLoss loss = outputLoss(playback);
+        if (loss == null) return true;
+        cancel(playback, loss);
+        return false;
+    }
+
+    private OutputLoss outputLoss(Playback playback) {
+        if (!playback.location.isChunkLoaded()) return OutputLoss.UNLOADED;
+        if (!(playback.location.getBlock().getState(false) instanceof Jukebox box) || !playback.owns(box))
+            return OutputLoss.REPLACED;
+        return hasPlaybackDisc(box, playback) ? null : OutputLoss.RECORD_CHANGED;
     }
 
     private void refreshAudienceSoon() {
@@ -252,6 +294,9 @@ public class JukeboxPlaybackService
         if (!replaceRecord && !matchesRecord(jukebox,music.id())) {
             return false;
         }
+        UUID deviceId = JukeboxIdentity.ensure(jukebox);
+        Playback previous = playbacks.get(key);
+        if (previous != null && !previous.deviceId.equals(deviceId)) cancel(previous, OutputLoss.REPLACED);
         JukeboxSoundSettings settings = settingsStore.read(jukebox);
         JukeboxExperienceMode experienceMode = settingsStore.readExperienceMode(jukebox);
         if (program == null && experienceMode == JukeboxExperienceMode.MUSIC
@@ -271,7 +316,7 @@ public class JukeboxPlaybackService
         }
         stop(key);
         finishedPlaybacks.remove(key);
-        Playback playback = new Playback(key, location, music, player == null ? null : player.getUniqueId(),
+        Playback playback = new Playback(key, deviceId, location, music, player == null ? null : player.getUniqueId(),
                 settings, experienceMode, program, origin, onStarted);
         playback.digital = replaceRecord;
         playback.emptySlot = replaceRecord && replacement == null;
@@ -408,13 +453,7 @@ public class JukeboxPlaybackService
         return attempt.guard(new PlaybackCallbacks() {
             @Override
             public boolean isValid() {
-                if (!isCurrentAttempt(playback, attempt)) {
-                    return false;
-                }
-                if (!playback.location.isChunkLoaded())
-                    return false;
-                Block block = playback.location.getBlock();
-                return block.getState() instanceof Jukebox jukebox && hasPlaybackDisc(jukebox, playback);
+                return isCurrentAttempt(playback, attempt) && outputLoss(playback) == null;
             }
 
             @Override
@@ -462,7 +501,7 @@ public class JukeboxPlaybackService
             @Override
             public void cancelled() {
                 if (isCurrentAttempt(playback, attempt))
-                    stop(playback);
+                    cancel(playback, outputLoss(playback));
             }
         });
     }
@@ -474,7 +513,21 @@ public class JukeboxPlaybackService
     }
 
     public void stop(Block block) {
-        stop(JukeboxKey.of(block.getLocation()));
+        JukeboxKey key = JukeboxKey.of(block.getLocation());
+        Playback playback = playbacks.get(key);
+        if (playback == null) {
+            finishedPlaybacks.remove(key);
+            return;
+        }
+        boolean sameDevice = block.getState(false) instanceof Jukebox box && playback.owns(box);
+        cancel(playback, sameDevice ? null : OutputLoss.REPLACED);
+    }
+
+    /** World events also retire registered devices that have no active output. */
+    public void invalidate(Jukebox box, OutputLoss loss) {
+        UUID deviceId = JukeboxIdentity.read(box);
+        stop(box.getBlock());
+        if (deviceId != null) outputInvalidated.invalidated(box.getLocation(), deviceId, loss);
     }
 
     /** Applies changed block settings to an active MIK playback without restarting it. */
@@ -494,7 +547,7 @@ public class JukeboxPlaybackService
     }
 
     public boolean stopAndEject(Block block) {
-        stop(JukeboxKey.of(block.getLocation()));
+        stop(block);
         if (!(block.getState() instanceof Jukebox jukebox) || !jukebox.hasRecord()) {
             return false;
         }
@@ -582,8 +635,8 @@ public class JukeboxPlaybackService
         Playback playback = playbacks.get(key);
         if (playback == null || playback.stopped.get()) {
             FinishedPlayback finished = finishedPlaybacks.get(key);
-            if (finished != null && block.getState() instanceof Jukebox jukebox
-                    && matchesRecord(jukebox,finished.trackId())) {
+            if (finished != null && block.getState(false) instanceof Jukebox jukebox
+                    && finished.deviceId().equals(JukeboxIdentity.read(jukebox)) && matchesRecord(jukebox,finished.trackId())) {
                 return new JukeboxPlaybackSnapshot(PlaybackStatus.FINISHED, finished.positionMillis());
             }
             finishedPlaybacks.remove(key);
@@ -656,12 +709,10 @@ public class JukeboxPlaybackService
         }
         try {
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!removePlayback(playback)) {
+                if (playbacks.get(playback.key) != playback || !validateOutput(playback) || !removePlayback(playback)) {
                     return;
                 }
-                if (!playback.digital && playback.location.isChunkLoaded()
-                        && playback.location.getBlock().getState() instanceof Jukebox jukebox
-                        && hasPlaybackDisc(jukebox, playback)) {
+                if (!playback.digital && playback.location.getBlock().getState() instanceof Jukebox jukebox) {
                     jukebox.stopPlaying();
                     jukebox.update(true, false);
                     if (playback.failure == null) {
@@ -669,12 +720,12 @@ public class JukeboxPlaybackService
                                 ? 0L
                                 : Math.max(playback.attempt.session().positionMillis(), playback.attempt.session().snapshot().durationMillis());
                         finishedPlaybacks.put(
-                                playback.key, new FinishedPlayback(playback.music.id(), position));
+                                playback.key, new FinishedPlayback(playback.deviceId, playback.music.id(), position));
                     }
                 }
 
                 notifyFailure(playback);
-                completionListener.ended(playback.location.clone(), playback.music, playback.failure);
+                completionListener.ended(playback.location.clone(), playback.deviceId, playback.music, playback.failure);
             });
         } catch (IllegalStateException ignored) {
             removePlayback(playback);
@@ -690,12 +741,13 @@ public class JukeboxPlaybackService
         stopRemoved(playback);
     }
 
-    private void stop(Playback playback) {
+    private void cancel(Playback playback, OutputLoss loss) {
         if (!playbacks.remove(playback.key, playback)) {
             return;
         }
         finishedPlaybacks.remove(playback.key);
         stopRemoved(playback);
+        if (loss != null) outputInvalidated.invalidated(playback.location.clone(), playback.deviceId, loss);
     }
 
     private void stopRemoved(Playback playback) {
@@ -706,7 +758,7 @@ public class JukeboxPlaybackService
 
     private void notifyStarted(Playback playback) {
         if (!playback.digital)
-            physicalStarted.started(playback.location.clone(), playback.music, playback.requestingPlayer);
+            physicalStarted.started(playback.location.clone(), playback.deviceId, playback.music, playback.requestingPlayer);
         try {
             playback.onStarted.run();
         } catch (RuntimeException exception) {
@@ -761,6 +813,7 @@ public class JukeboxPlaybackService
         private boolean digital;
         private boolean emptySlot;
         private final JukeboxKey key;
+        private final UUID deviceId;
         private final Location location;
         private final MusicTrack music;
         private final java.util.UUID requestingPlayer;
@@ -777,10 +830,11 @@ public class JukeboxPlaybackService
         private final RhythmParticipants rhythmParticipants = new RhythmParticipants();
         private volatile PlaybackAttempt attempt;
 
-        private Playback(JukeboxKey key, Location location, MusicTrack music, java.util.UUID requestingPlayer,
+        private Playback(JukeboxKey key, UUID deviceId, Location location, MusicTrack music, java.util.UUID requestingPlayer,
                 JukeboxSoundSettings settings, JukeboxExperienceMode experienceMode,
                 ProgramPlayback program, PlaybackOrigin origin, Runnable onStarted) {
             this.key = key;
+            this.deviceId = deviceId;
             this.location = location;
             this.music = music;
             this.requestingPlayer = requestingPlayer;
@@ -793,6 +847,10 @@ public class JukeboxPlaybackService
             this.onStarted = java.util.Objects.requireNonNull(onStarted, "onStarted");
             this.rhythmTimeline = playbackGroup.timeline(music.id());
         }
+
+        private boolean owns(Jukebox box) {
+            return deviceId.equals(JukeboxIdentity.read(box));
+        }
     }
 
     private record JukeboxKey(java.util.UUID world, int x, int y, int z) {
@@ -802,5 +860,5 @@ public class JukeboxPlaybackService
         }
     }
 
-    private record FinishedPlayback(String trackId, long positionMillis) {}
+    private record FinishedPlayback(UUID deviceId, String trackId, long positionMillis) {}
 }

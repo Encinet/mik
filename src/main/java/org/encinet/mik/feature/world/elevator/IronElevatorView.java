@@ -11,6 +11,7 @@ import org.encinet.mik.shared.i18n.Message;
 import org.encinet.mik.shared.menu.FloatingMenuPage;
 import org.encinet.mik.shared.menu.FloatingMenuAnimation;
 import org.encinet.mik.shared.menu.FloatingMenuAppearance;
+import org.encinet.mik.shared.menu.FloatingMenuState;
 import org.encinet.mik.shared.menu.MenuScene;
 import org.encinet.mik.shared.menu.WorldMenuScope;
 import org.encinet.mik.shared.menu.ui.*;
@@ -42,6 +43,12 @@ final class IronElevatorView implements IronElevatorController.Presentation {
 
     @Override public void panel(Player player, IronElevatorController.PanelSnapshot snapshot) {
         var previous = viewers.get(player.getUniqueId());
+        if (previous != null) {
+            var shown = previous.data();
+            if (shown.visit() == snapshot.visit() && shown.catalog() == snapshot.catalog()
+                    && shown.placement() == snapshot.placement() && shown.source().equals(snapshot.source())
+                    && shown.available().equals(snapshot.available())) return;
+        }
         int anchor = previous != null && previous.data().source().equals(snapshot.source())
                 ? previous.anchorY() : snapshot.source().height();
         render(player,new Rendered(snapshot,anchor));
@@ -73,8 +80,8 @@ final class IronElevatorView implements IronElevatorController.Presentation {
         var scene = MenuScene.screen("iron-elevator").content(Ui.windowedGrid(items,16,UiLength.ui(58),UiLength.ui(8)).centered(true))
                 .appearance(FloatingMenuAppearance.NO_BACKGROUNDS).animation(FloatingMenuAnimation.PLANAR)
                 .lifecycle((viewer,_,_,state,_) -> {
-                    if (state == org.encinet.mik.shared.menu.FloatingMenuState.SUSPENDED
-                            || state == org.encinet.mik.shared.menu.FloatingMenuState.CLOSED) actions.pause(viewer,data.visit());
+                    if (state == FloatingMenuState.CLOSED) viewers.remove(viewer.getUniqueId(),view);
+                    if (state == FloatingMenuState.SUSPENDED || state == FloatingMenuState.CLOSED) actions.pause(viewer,data.visit());
                 }).build();
         panels.show(player,PANEL,data.placement().surface(),scene,viewer -> viewers.get(viewer.getUniqueId()) == view && data.valid().test(viewer));
         viewers.put(player.getUniqueId(),view);

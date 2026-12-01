@@ -13,6 +13,7 @@ import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.entity.Display;
+import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.TextDisplay;
@@ -46,6 +47,9 @@ final class VehicleEditorPreview {
     Preview get(UUID viewer) { return previews.get(viewer); }
     Set<UUID> viewers() { return Set.copyOf(previews.keySet()); }
     boolean isPreview(Entity entity) { return entity.getPersistentDataContainer().has(previewKey); }
+    ArmorStand seat(Player player, Location point) {
+        return VehicleEntityGroup.createSeat(point, host -> privateEntity(host, player));
+    }
     Set<UUID> ids(UUID viewer) {
         Preview preview = get(viewer);
         if (preview == null) return Set.of();
@@ -63,23 +67,26 @@ final class VehicleEditorPreview {
             throw new IllegalArgumentException("Preview display quota reached");
         if (!origin.getWorld().isChunkLoaded(origin.getBlockX() >> 4, origin.getBlockZ() >> 4)) throw new IllegalArgumentException("Preview chunk unavailable");
         Preview existing = get(player.getUniqueId());
-        Matrix4f rotation = new Matrix4f().rotate(new Quaternionf().set(VehicleModel.orientation(origin.getYaw()))).scale((float) scale);
-        if (existing != null && existing.origin().equals(origin) && existing.parts().size() == parts.size()
+        Matrix4f rotation = new Matrix4f().rotate(new Quaternionf().set(VehicleModel.orientation(origin.getYaw()).mul(draft.rotation().orientation()))).scale((float) scale);
+        Location anchor = origin.clone(); anchor.setYaw(0); anchor.setPitch(0);
+        if (existing != null && existing.origin().getWorld().equals(origin.getWorld()) && existing.parts().size() == parts.size()
                 && existing.displays().stream().allMatch(Entity::isValid)
                 && java.util.stream.IntStream.range(0, parts.size()).allMatch(index -> sameAppearance(existing.parts().get(index), parts.get(index)))) {
+            boolean moved = existing.origin().distanceSquared(origin) > 1.0E-16;
             for (int index = 0; index < parts.size(); index++) {
-                existing.displays().get(index).setTransformationMatrix(new Matrix4f(rotation).mul(parts.get(index).transform()));
-                existing.displays().get(index).setInterpolationDelay(0);
+                Display display = existing.displays().get(index);
+                if (moved && !display.teleport(anchor)) throw new IllegalStateException("Preview move rejected");
+                display.setTransformationMatrix(new Matrix4f(rotation).mul(parts.get(index).transform()));
+                display.setInterpolationDelay(0);
             }
             previews.put(player.getUniqueId(), new Preview(origin.clone(), scale, existing.displays(), parts, expiry(), existing.labels(), List.of()));
             return;
         }
         var displays = new ArrayList<Display>();
         try {
-            Location anchor = origin.clone(); anchor.setYaw(0); anchor.setPitch(0);
             for (var part : parts) {
                 Display display = VehicleEntityGroup.createDisplay(anchor, part, entity -> {
-                    privateDisplay(entity, player);
+                    privateEntity(entity, player);
                     entity.setTransformationMatrix(new Matrix4f(rotation).mul(part.transform()));
                 });
                 displays.add(display);
@@ -91,7 +98,12 @@ final class VehicleEditorPreview {
         } catch (RuntimeException exception) { displays.forEach(Entity::remove); throw exception; }
     }
 
-    void scene(Player player, VehicleEditorScene scene) {
+    void touch(UUID viewer) {
+        var p = get(viewer);
+        if (p != null) previews.put(viewer, new Preview(p.origin(), p.scale(), p.displays(), p.parts(), expiry(), p.labels(), p.handles()));
+    }
+
+    void scene(Player player, VehicleEditorScene scene, boolean outlineModel) {
         Preview preview = get(player.getUniqueId());
         if (preview == null) return;
         var active = new java.util.HashSet<String>();
@@ -103,7 +115,8 @@ final class VehicleEditorPreview {
                 .filter(route -> route instanceof VehicleEditorRoute.ObjectView).mapToInt(route -> ((VehicleEditorRoute.ObjectView) route).index()).findFirst().orElse(-1);
         for (int index = 0; index < preview.displays().size(); index++) {
             Display display = preview.displays().get(index);
-            if (display.isGlowing() != (index == selectedPart)) display.setGlowing(index == selectedPart);
+            boolean glowing = outlineModel || index == selectedPart;
+            if (display.isGlowing() != glowing) display.setGlowing(glowing);
         }
         int totalLabels = previews.values().stream().mapToInt(value -> value.labels().size()).sum();
         for (var handle : scene.handles()) {
@@ -114,7 +127,7 @@ final class VehicleEditorPreview {
             if (label == null || !label.isValid()) {
                 if (totalLabels >= 512) continue;
                 label = point.getWorld().spawn(point, TextDisplay.class, entity -> {
-                    privateDisplay(entity, player);
+                    privateEntity(entity, player);
                     entity.setBillboard(Display.Billboard.CENTER);
                     entity.setBrightness(new Display.Brightness(15, 15));
                     entity.setBackgroundColor(Color.fromARGB(0xA0000000));
@@ -158,7 +171,7 @@ final class VehicleEditorPreview {
     }
     void close() { for (UUID viewer : viewers()) clear(viewer); }
 
-    private void privateDisplay(Display entity, Player player) {
+    private void privateEntity(Entity entity, Player player) {
         entity.setVisibleByDefault(false);
         entity.setPersistent(false);
         entity.getPersistentDataContainer().set(previewKey, PersistentDataType.STRING, player.getUniqueId().toString());

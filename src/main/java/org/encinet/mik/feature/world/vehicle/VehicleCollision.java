@@ -16,10 +16,77 @@ final class VehicleCollision {
             return new Box(minimum.add(maximum).multiply(0.5), maximum.subtract(minimum).multiply(0.5),
                     WORLD_AXES);
         }
+        static Box enclosing(List<Box> boxes) {
+            if (boxes.size() == 1) return boxes.getFirst();
+            double x0 = Double.POSITIVE_INFINITY, y0 = x0, z0 = x0;
+            double x1 = Double.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+            for (var box : boxes) {
+                var extent = box.extent();
+                var lo = box.center.subtract(extent);
+                var hi = box.center.add(extent);
+                x0 = Math.min(x0, lo.coordinateX()); y0 = Math.min(y0, lo.coordinateY()); z0 = Math.min(z0, lo.coordinateZ());
+                x1 = Math.max(x1, hi.coordinateX()); y1 = Math.max(y1, hi.coordinateY()); z1 = Math.max(z1, hi.coordinateZ());
+            }
+            return axisAligned(new VehicleVector(x0, y0, z0), new VehicleVector(x1, y1, z1));
+        }
         static Box body(VehicleDefinition.Collider collider, VehicleVector origin, Quaterniondc orientation) {
             return new Box(origin.add(collider.center().rotate(orientation)), collider.halfSize(),
                     List.of(new VehicleVector(1, 0, 0).rotate(orientation), VehicleVector.UP.rotate(orientation),
                             new VehicleVector(0, 0, 1).rotate(orientation)));
+        }
+        Box transformed(org.joml.Matrix4fc matrix) {
+            var transform = new org.joml.Matrix4d(matrix);
+            var p = transform.transformPosition(center.coordinateX(), center.coordinateY(), center.coordinateZ(), new org.joml.Vector3d());
+            var basis = new java.util.ArrayList<VehicleVector>(3);
+            double[] sizes = new double[3];
+            for (int i = 0; i < 3; i++) {
+                var edge = axes.get(i);
+                var v = transform.transformDirection(edge.coordinateX(), edge.coordinateY(), edge.coordinateZ(), new org.joml.Vector3d());
+                sizes[i] = v.length() * size(i);
+                basis.add(new VehicleVector(v.x, v.y, v.z).normalized());
+            }
+            return new Box(new VehicleVector(p.x, p.y, p.z), new VehicleVector(sizes[0], sizes[1], sizes[2]), basis);
+        }
+        Box placed(VehicleVector origin, Quaterniondc orientation) {
+            return new Box(origin.add(center.rotate(orientation)), halfSize, List.of(axes.get(0).rotate(orientation),
+                    axes.get(1).rotate(orientation), axes.get(2).rotate(orientation)));
+        }
+        VehicleVector normal(int axis) {
+            return axes.get((axis + 1) % 3).cross(axes.get((axis + 2) % 3)).normalized();
+        }
+        /** Nearest point on the lowest face, edge or vertex, in the direction of gravity. */
+        VehicleVector bottom(VehicleVector hint, VehicleVector up) {
+            var result = center;
+            var delta = hint.subtract(center);
+            for (int index = 0; index < 3; index++) {
+                var axis = axes.get(index);
+                double half = size(index);
+                double rise = axis.dot(up);
+                double along = Math.abs(rise) < 1.0E-6 ? Math.clamp(delta.dot(axis), -half, half) : -Math.copySign(half, rise);
+                result = result.add(axis.multiply(along));
+            }
+            return result;
+        }
+        private double size(int index) {
+            return switch (index) { case 0 -> halfSize.coordinateX(); case 1 -> halfSize.coordinateY(); default -> halfSize.coordinateZ(); };
+        }
+        double ray(VehicleVector start, VehicleVector direction, double maximum) {
+            var offset = start.subtract(center);
+            double enter = 0, leave = maximum;
+            for (int i = 0; i < 3; i++) {
+                var axis = normal(i);
+                double reach = Math.abs(axes.get(i).dot(axis)) * size(i);
+                double position = offset.dot(axis), speed = direction.dot(axis);
+                if (Math.abs(speed) < 1.0E-10) {
+                    if (Math.abs(position) > reach + 1.0E-8) return Double.POSITIVE_INFINITY;
+                } else {
+                    double a = (-reach - position) / speed, b = (reach - position) / speed;
+                    enter = Math.max(enter, Math.min(a, b));
+                    leave = Math.min(leave, Math.max(a, b));
+                    if (enter > leave) return Double.POSITIVE_INFINITY;
+                }
+            }
+            return enter;
         }
         double radius(VehicleVector axis) {
             return Math.abs(axes.get(0).dot(axis)) * halfSize.coordinateX() + Math.abs(axes.get(1).dot(axis)) * halfSize.coordinateY()
@@ -52,8 +119,8 @@ final class VehicleCollision {
         // boxes survived them. Most separated pairs return before that work.
         for (int index = 0; index < 15; index++) {
             VehicleVector axis;
-            if (index < 3) axis = moving.axes().get(index);
-            else if (index < 6) axis = obstacle.axes().get(index - 3);
+            if (index < 3) axis = moving.normal(index);
+            else if (index < 6) axis = obstacle.normal(index - 3);
             else {
                 VehicleVector crossed = moving.axes().get((index - 6) / 3)
                         .cross(obstacle.axes().get((index - 6) % 3));

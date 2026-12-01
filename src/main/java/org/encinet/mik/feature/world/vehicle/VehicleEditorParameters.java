@@ -12,7 +12,7 @@ final class VehicleEditorParameters {
     private VehicleEditorParameters() { }
     static List<String> fields(Group group) {
         return switch (group) {
-            case BODY -> List.of("kind", "mass", "maximum-speed", "support-length", "grip", "center-of-mass", "inertia");
+            case BODY -> List.of("kind", "mass", "maximum-speed", "support-length", "grip", "maximum-lean", "center-of-mass", "inertia");
             case ENGINE -> List.of("engine.torque", "engine.idle-rpm", "engine.redline-rpm", "engine.inertia", "engine.wheel-radius",
                     "engine.final-drive", "engine.reverse-ratio", "engine.ratios", "engine.shift-seconds");
             case FUEL -> List.of("fuel.capacity", "fuel.consumption");
@@ -21,17 +21,17 @@ final class VehicleEditorParameters {
         };
     }
     static List<Group> groups(String kind) {
-        return switch (VehicleDefinition.parseKind(kind)) {
-            case CAR -> List.of(Group.BODY, Group.ENGINE, Group.FUEL);
-            case BOAT -> List.of(Group.BODY, Group.ENGINE, Group.FUEL, Group.BOAT);
-            case PLANE -> List.of(Group.BODY, Group.ENGINE, Group.FUEL, Group.PLANE);
+        return switch (VehicleDefinition.parseKind(kind).drive) {
+            case ROAD -> List.of(Group.BODY, Group.ENGINE, Group.FUEL);
+            case WATER -> List.of(Group.BODY, Group.ENGINE, Group.FUEL, Group.BOAT);
+            case FLIGHT -> List.of(Group.BODY, Group.ENGINE, Group.FUEL, Group.PLANE);
         };
     }
-    static String labelKey(Group group, String kind) { return group == Group.ENGINE && !kind.equals("CAR") ? "power" : group.key(); }
+    static String labelKey(Group group, String kind) { return group == Group.ENGINE && !VehicleDefinition.parseKind(kind).hasGearbox() ? "power" : group.key(); }
     static List<String> visibleFields(Group group, String kind) {
-        if (kind.equals("CAR")) return fields(group);
+        if (VehicleDefinition.parseKind(kind).hasGearbox()) return fields(group);
         if (group == Group.ENGINE) return List.of("engine.torque", "engine.idle-rpm", "engine.redline-rpm");
-        return fields(group).stream().filter(field -> !field.equals("grip")).toList();
+        return fields(group).stream().filter(field -> !field.equals("grip") && !field.equals("maximum-lean")).toList();
     }
     static String display(VehicleModelDraft draft, String field) {
         if (field.equals("maximum-speed")) return BigDecimal.valueOf(Double.parseDouble(draft.field(field))).multiply(BigDecimal.valueOf(3.6)).stripTrailingZeros().toPlainString();

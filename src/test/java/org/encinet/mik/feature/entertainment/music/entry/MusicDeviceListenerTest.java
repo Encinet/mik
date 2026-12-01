@@ -5,13 +5,17 @@ import static org.mockito.Mockito.*;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import org.bukkit.Chunk;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
 import org.bukkit.block.Jukebox;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -64,6 +68,26 @@ class MusicDeviceListenerTest {
         verify(fixture.devices,never()).recordRemoved(any());
         verify(fixture.workspace).error(fixture.player,error);
         verify(fixture.silencer).release(fixture.block);
+    }
+
+    @Test void breakingAJukeboxInvalidatesTheOutputWithoutRequiringDeviceRegistration() {
+        var fixture = new Fixture(false);
+        var event = mock(BlockBreakEvent.class);
+        when(event.getBlock()).thenReturn(fixture.block);
+        when(fixture.block.getType()).thenReturn(Material.JUKEBOX);
+        fixture.listener.broken(event);
+        verify(fixture.backend).invalidate(fixture.box, JukeboxPlaybackService.OutputLoss.REPLACED);
+        verifyNoInteractions(fixture.devices);
+    }
+
+    @Test void unloadingChecksActivePlaybackEvenAfterFillRemovedTheLastTileEntity() {
+        var fixture = new Fixture(false);
+        var chunk = mock(Chunk.class);
+        var event = mock(ChunkUnloadEvent.class);
+        when(event.getChunk()).thenReturn(chunk);
+        when(chunk.getTileEntities(false)).thenReturn(new BlockState[0]);
+        fixture.listener.unload(event);
+        verify(fixture.backend).validateOutputs(chunk);
     }
 
     private static final class Fixture {

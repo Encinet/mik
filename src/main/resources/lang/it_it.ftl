@@ -959,6 +959,10 @@ plot-member-removed = Membro rimosso dal progetto.
 plot-menu-access = Membri e permessi
 plot-menu-add-member = Aggiungi membro
 plot-menu-atmosphere = Ambiente
+plot-menu-block-updates-allowed = Aggiornamenti dei blocchi: consentiti
+plot-menu-block-updates-disabled = Aggiornamenti dei blocchi: bloccati
+plot-menu-block-updates-hint = Blocca le pedane a pressione, la redstone, il flusso dei liquidi e la crescita naturale.
+plot-menu-block-updates-inherited = Il lotto superiore blocca gli aggiornamenti dei blocchi.
 plot-menu-clear = Sereno
 plot-menu-confirm-delete = Eliminare la registrazione di { $arg0 }? Protezione, permessi dei membri e impostazioni saranno rimossi definitivamente. Le costruzioni resteranno.
 plot-menu-confirm-subplot-transfer = Trasferire { $arg0 } a { $arg1 }? Il proprietario del lotto principale mantiene la supervisione.
@@ -1141,7 +1145,7 @@ vehicle-menu-label =
         [hide-preview] Nascondi anteprima 3D
         [reload-hint] Tutti i veicoli devono essere vuoti e spenti. Le bozze restano; riapri i modelli modificati.
         [pick-hint] Mira a un’entità e fai clic destro. Accovacciato + clic destro annulla; scade dopo 30 secondi.
-        [spawn-hint] Coordinate del mondo; quattro blocchi davanti per impostazione predefinita. Orientamento secondo lo sguardo orizzontale alla creazione.
+        [spawn-hint] La posizione predefinita è quattro blocchi davanti a te. Il senso di marcia segue la direzione orizzontale del tuo sguardo alla creazione.
         [zoom-in] Ingrandisci
         [zoom-out] Riduci
         [frame] Riposiziona davanti
@@ -1171,9 +1175,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] Avanti accelera, indietro frena, sinistra/destra sterza e salta aziona il freno a mano. In manuale usa la rotella per cambiare marcia e il cambio mano per passare di modalità.
-        [BOAT] Avanti/indietro o la rotella regolano la spinta. Sinistra/destra sterza. Cambia mano per commutare l’assistenza di stabilità.
-       *[PLANE] Avanti/indietro controlla il beccheggio, sinistra/destra la virata e l’inclinazione e la rotella la spinta. Salta per frenare a terra. Cambia mano per commutare l’assistenza.
+        [ROAD] Avanti accelera, indietro frena, sinistra/destra sterza e salta aziona il freno a mano. In manuale usa la rotella per cambiare marcia e il cambio mano per passare di modalità.
+        [WATER] Avanti/indietro o la rotella regolano la spinta. Sinistra/destra sterza. Cambia mano per commutare l’assistenza di stabilità.
+       *[FLIGHT] Avanti/indietro controlla il beccheggio, sinistra/destra la virata e l’inclinazione e la rotella la spinta. Salta per frenare a terra. Cambia mano per commutare l’assistenza.
     }
     Chiudi il menu per usare le scorciatoie della rotella e del cambio mano. Accovacciati per scendere.
 vehicle-dash-assisted = Assistenza alla stabilità
@@ -1221,12 +1225,13 @@ vehicle-group-limit = Importa al massimo 128 elementi di visualizzazione e 256 m
 vehicle-group-not-found = Nessun gruppo trovato. Seleziona un gruppo, mira un’entità di visualizzazione blocco o oggetto oppure indica un UUID.
 vehicle-group-selected = Gruppo selezionato: { $arg0 } entità di visualizzazione · radice { $arg1 }
 vehicle-hud-boat = { $arg0 } kn · spinta { $arg1 }% · direzione { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h · quota { $arg1 } m · velocità verticale { $arg2 } m/s · gas { $arg3 }% · { $arg4 }
 vehicle-hud-status = Carburante { $arg0 }% · condizione { $arg1 }% · { $arg2 }
 vehicle-model-center = Centro di massa
 vehicle-model-choice = { $arg0 ->
     [CAR] Auto
+    [MOTORCYCLE] Moto
     [BOAT] Motoscafo
     [PLANE] Aereo
     [BODY] Carrozzeria
@@ -1259,6 +1264,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] Velocità massima (km/h)
     [support-length] Corsa dei supporti (m)
     [grip] Aderenza
+    [maximum-lean] Inclinazione massima in curva (°)
     [center-of-mass] Centro di massa
     [inertia] Inerzia di rotazione X/Y/Z
     [engine-torque] Coppia massima
@@ -1289,21 +1295,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] Beccheggio
+    [yaw] Imbardata
+    [roll] Rollio
     [size-x] Larghezza intera X (m)
     [size-y] Altezza intera Y (m)
     [size-z] Lunghezza intera Z (m)
    *[other] { $arg0 }
     }
 vehicle-model-field-range = Intervallo ammesso: 0 < valore ≤ { $arg0 }
-vehicle-model-front = Fronte del veicolo (+Z)
+vehicle-model-front = Imposta il davanti
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] Lato −X attuale
-    [back] Retro attuale (−Z)
-    [positive-x] Lato +X attuale
-    [look] Usa la mia visuale orizzontale (arrotondata a 90°)
-   *[other] Imposta questo lato come fronte
+    [left] Usa il lato sinistro
+    [right] Usa il lato destro
+    [back] Usa la parte posteriore
+   *[look] Scegli con lo sguardo
     }
-vehicle-model-front-hint = Scegli la freccia in 3D. La carrozzeria resta ferma; sedili, uscite e punti fisici cambiano assi insieme. Le modifiche a incrementi di 90° sono annullabili.
+vehicle-model-front-hint = La freccia blu indica il senso di marcia. Guarda in quella direzione per distinguere destra e sinistra. Scegli il nuovo davanti. La carrozzeria resta al suo posto.
+vehicle-model-front-look-hint = Guarda nel senso di marcia desiderato e fai clic destro per scegliere il lato più vicino. Accovacciati e fai clic destro per annullare.
+vehicle-model-driving-direction = ↑ Senso di marcia
+vehicle-model-rotation = Ruota tutto il veicolo
+vehicle-model-rotation-hint = Allinea carrozzeria e sedili alla freccia blu del senso di marcia. Regola beccheggio, imbardata e rollio a passi o inserisci gli angoli esatti.
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] Abbassa il muso di { $arg1 }°
+    [nose-up] Alza il muso di { $arg1 }°
+    [bank-left] Inclina a sinistra di { $arg1 }°
+    [bank-right] Inclina a destra di { $arg1 }°
+    [left] Gira a sinistra di { $arg1 }°
+   *[right] Gira a destra di { $arg1 }°
+    }
+vehicle-model-lean-hint = Scegli da 0 a { $arg0 }°. Il veicolo si inclina verso l’interno della curva in base alla velocità. Con 0° la piega in curva è disattivata.
+vehicle-model-nudge = { $arg0 ->
+    [right] Destra { $arg1 }
+    [left] Sinistra { $arg1 }
+    [down] Abbassa { $arg1 }
+    [up] Alza { $arg1 }
+    [back] Indietro { $arg1 }
+   *[forward] Avanti { $arg1 }
+    }
+vehicle-model-fit-seat = Siediti e regola
+vehicle-model-fit-new = Aggiungi e prova un sedile passeggero
+vehicle-model-fit-hint = Usa i tasti di movimento rispetto al senso di marcia. Salta per alzare il sedile, scambia le mani per abbassarlo. La rotella cambia il passo. Clic destro per applicare, accovacciati per annullare.
+vehicle-model-fit-status = Passo { $arg0 } · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · Clic destro per applicare · Accovacciati per annullare
+vehicle-model-fit-blocked = La posizione è ostruita o fuori dall’area di regolazione.
+vehicle-model-fit-unavailable = Scendi prima e riprova dove è possibile salire.
+vehicle-model-seats-full = Numero massimo di sedili raggiunto ({ $arg0 }).
+vehicle-model-seat-name = Nome del sedile
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1333,7 +1371,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] La capacità usa unità di carburante di gioco; il consumo è al secondo.
     [boat] Il galleggiamento vale per le barche. Gli altri parametri sono conservati.
     [plane] Superficie alare e portanza valgono per gli aerei. Gli altri parametri sono conservati.
-    [power] Giri e coppia del tipo attuale. Le impostazioni del cambio per le auto sono conservate.
+    [power] Regola il regime e la coppia del motore di questo veicolo.
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1352,7 +1390,8 @@ vehicle-model-add-here = Aggiungi appoggio ai miei piedi
 vehicle-model-anchor = Riposiziona davanti
 vehicle-model-animation = Animazione
 vehicle-model-apply = Applica / conferma
-vehicle-model-auto = Ricalcola i limiti di collisione
+vehicle-model-auto = Usa la forma delle parti
+vehicle-model-display-hull = La collisione segue le parti visualizzate. Aggiungi un volume per usare una forma personalizzata.
 vehicle-model-block = Blocco
 vehicle-model-center-here = Imposta il baricentro ai miei piedi
 vehicle-model-center-look = Imposta il baricentro sulla superficie mirata
@@ -1387,8 +1426,8 @@ vehicle-model-panel = Torna al pannello di modifica
 vehicle-model-editor-help = { $arg0 ->
    *[overview] Scegli una categoria qui sotto, poi un oggetto e uno strumento. Salva e Annulla restano in basso.
     [parts] Gestisci blocchi, oggetti e testi visibili. Seleziona una parte per modificarne contenuto o trasformazione.
-    [seats] Seleziona un sedile per impostare posizione e uscita. È richiesto un solo posto di guida.
-    [colliders] Seleziona un volume di collisione per modificarne centro e dimensioni complete. Aggiungine uno o adattalo al modello.
+    [seats] Scegli un sedile per provarlo, assegnargli un nome o regolarne l’uscita. Puoi aggiungere posti accanto al conducente o sul retro.
+    [colliders] Controlla il contorno delle parti visualizzate o aggiungi volumi di collisione personalizzati.
     [supports] Seleziona un punto di contatto per spostarlo. Questi punti servono per il supporto a terra o il galleggiamento.
     [parameters] Scegli un gruppo di parametri, poi un campo per modificarne il valore.
     [tools] Regola l’anteprima, seleziona oggetti nel mondo o verifica la bozza. Lo scarto richiede conferma.
@@ -1429,7 +1468,7 @@ vehicle-model-pick-hint = Apri un’anteprima e guarda un componente blocco o og
 vehicle-model-place-cancelled = Posizionamento annullato: tempo scaduto, stato di modifica cambiato o annullamento manuale.
 vehicle-model-place-hint = Posizionamento attivo per 30 secondi. Mira un blocco o l’anteprima; clic destro con la mano principale conferma, accovacciati + clic destro annulla.
 vehicle-model-position = Posizione / regolazione fine
-vehicle-model-position-hint = Coordinate locali: +Y verso l’alto, +Z verso la parte anteriore. I pulsanti spostano per incrementi; l’inserimento esatto imposta la posizione assoluta.
+vehicle-model-position-hint = Le direzioni seguono il senso di marcia. Ogni clic sposta di un passo. L’immissione precisa usa le coordinate locali X, Y e Z.
 vehicle-model-preview = Anteprima privata
 vehicle-model-preview-failed = Anteprima non disponibile; la bozza è conservata: { $arg0 }
 vehicle-model-preview-hint = Anteprima visibile. Apri la selezione 3D per selezionare e regolare direttamente il modello.

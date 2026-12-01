@@ -868,6 +868,10 @@ plot-member-removed = 프로젝트 구성원을 제거했습니다.
 plot-menu-access = 구성원과 권한
 plot-menu-add-member = 구성원 추가
 plot-menu-atmosphere = 환경
+plot-menu-block-updates-allowed = 블록 업데이트: 허용
+plot-menu-block-updates-disabled = 블록 업데이트: 차단
+plot-menu-block-updates-hint = 압력판, 레드스톤, 액체 흐름과 자연 성장을 차단합니다.
+plot-menu-block-updates-inherited = 상위 구역에서 블록 업데이트를 차단하고 있습니다.
 plot-menu-clear = 맑음
 plot-menu-confirm-delete = { $arg0 }의 등록을 삭제할까요? 보호, 구성원 권한과 설정이 삭제되며 취소할 수 없습니다. 건물은 그대로 남습니다.
 plot-menu-confirm-subplot-transfer = 하위 구역을 양도할까요? 구역: { $arg0 } · 새 소유자: { $arg1 }. 상위 구역 소유자의 감독 권한은 유지됩니다.
@@ -1047,7 +1051,7 @@ vehicle-menu-label =
         [hide-preview] 3D 미리보기 숨기기
         [reload-hint] 모든 차량이 비어 있고 엔진이 꺼져 있어야 합니다. 초안은 유지되며 변경된 모델은 다시 여세요.
         [pick-hint] 표시를 겨냥한 뒤 우클릭으로 그룹 선택. 웅크리고 우클릭하면 취소되며 30초 후 만료됩니다.
-        [spawn-hint] 월드 좌표이며 기본값은 앞쪽 4블록입니다. 생성 시 수평 시선 방향을 향합니다.
+        [spawn-hint] 기본 위치는 앞쪽 네 블록입니다. 생성할 때 수평으로 바라보는 방향이 주행 방향이 됩니다.
         [zoom-in] 확대
         [zoom-out] 축소
         [frame] 눈앞에 다시 배치
@@ -1077,9 +1081,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] 앞으로 이동 키로 가속하고, 뒤로 이동 키로 제동합니다. 좌우 이동 키로 조향하고 점프 키로 주차 브레이크를 작동합니다. 수동 모드에서는 휠로 변속하고 손 바꾸기 키로 모드를 전환합니다.
-        [BOAT] 앞뒤 이동 키나 휠로 추진력을 조절하고 좌우 이동 키로 조향합니다. 손 바꾸기 키로 안정 보조를 전환합니다.
-       *[PLANE] 앞뒤 이동 키로 기수를 올리거나 내리고, 좌우 이동 키로 선회와 기울기를 조절합니다. 휠로 추력을 조절하며 지상에서 점프 키로 제동, 손 바꾸기 키로 안정 보조를 전환합니다.
+        [ROAD] 앞으로 이동 키로 가속하고, 뒤로 이동 키로 제동합니다. 좌우 이동 키로 조향하고 점프 키로 주차 브레이크를 작동합니다. 수동 모드에서는 휠로 변속하고 손 바꾸기 키로 모드를 전환합니다.
+        [WATER] 앞뒤 이동 키나 휠로 추진력을 조절하고 좌우 이동 키로 조향합니다. 손 바꾸기 키로 안정 보조를 전환합니다.
+       *[FLIGHT] 앞뒤 이동 키로 기수를 올리거나 내리고, 좌우 이동 키로 선회와 기울기를 조절합니다. 휠로 추력을 조절하며 지상에서 점프 키로 제동, 손 바꾸기 키로 안정 보조를 전환합니다.
     }
     메뉴를 닫으면 휠과 손 바꾸기 단축 조작을 사용할 수 있습니다. 웅크리기 키로 내립니다.
 vehicle-dash-assisted = 안정성 보조
@@ -1127,12 +1131,13 @@ vehicle-group-limit = 표시 엔티티는 최대 128개, 전체 그룹 구성원
 vehicle-group-not-found = 표시 그룹을 찾지 못했습니다. 그룹을 선택하거나 블록·아이템 표시 엔티티를 겨냥하거나 엔티티 UUID를 지정하세요.
 vehicle-group-selected = 선택한 그룹: { $arg0 }개 표시 엔티티 · 루트 { $arg1 }
 vehicle-hud-boat = { $arg0 } kn · 추진력 { $arg1 }% · 방향 { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h · 고도 { $arg1 } m · 수직 속도 { $arg2 } m/s · 가속 { $arg3 }% · { $arg4 }
 vehicle-hud-status = 연료 { $arg0 }% · 상태 { $arg1 }% · { $arg2 }
 vehicle-model-center = 무게중심
 vehicle-model-choice = { $arg0 ->
     [CAR] 자동차
+    [MOTORCYCLE] 오토바이
     [BOAT] 동력선
     [PLANE] 고정익 항공기
     [BODY] 차체
@@ -1165,6 +1170,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] 최고 속도 (km/h)
     [support-length] 접지 탐색 길이 (m)
     [grip] 접지력
+    [maximum-lean] 최대 선회 기울기(°)
     [center-of-mass] 무게중심
     [inertia] 축별 회전 관성
     [engine-torque] 최대 토크
@@ -1195,21 +1201,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] 피치
+    [yaw] 요
+    [roll] 롤
     [size-x] 전체 너비 X (m)
     [size-y] 전체 높이 Y (m)
     [size-z] 전체 길이 Z (m)
    *[other] { $arg0 }
     }
 vehicle-model-field-range = 입력 범위: 0 < 값 ≤ { $arg0 }
-vehicle-model-front = 앞쪽 방향 (+Z)
+vehicle-model-front = 차량 전면 설정
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] 현재 −X 쪽
-    [back] 현재 뒤쪽 (−Z)
-    [positive-x] 현재 +X 쪽
-    [look] 수평 시선 방향 사용 (90° 단위)
-   *[other] 이쪽을 앞쪽으로 설정
+    [left] 왼쪽을 전면으로
+    [right] 오른쪽을 전면으로
+    [back] 뒤쪽을 전면으로
+   *[look] 바라보는 방향으로 선택
     }
-vehicle-model-front-hint = 3D 화살표로 앞쪽을 선택하세요. 차체는 제자리에 있고 좌석, 출구, 물리 지점 좌표를 함께 변환합니다. 90° 단위로 바꾸며 실행 취소할 수 있습니다.
+vehicle-model-front-hint = 파란 화살표가 주행 방향을 가리킵니다. 화살표 방향을 바라본 상태에서 좌우를 구분하고 새 전면을 고르세요. 차체는 제자리에 있습니다.
+vehicle-model-front-look-hint = 주행할 방향을 보고 우클릭하면 가장 가까운 쪽이 전면이 됩니다. 웅크린 채 우클릭하면 취소합니다.
+vehicle-model-driving-direction = ↑ 주행 방향
+vehicle-model-rotation = 차량 전체 회전
+vehicle-model-rotation-hint = 파란 주행 방향 화살표를 기준으로 차체와 좌석의 방향을 맞추세요. 피치, 요, 롤을 단계별로 조절하거나 각도를 직접 입력할 수 있습니다.
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] 앞을 { $arg1 }° 내리기
+    [nose-up] 앞을 { $arg1 }° 올리기
+    [bank-left] 왼쪽으로 { $arg1 }° 기울이기
+    [bank-right] 오른쪽으로 { $arg1 }° 기울이기
+    [left] 왼쪽으로 { $arg1 }° 회전
+   *[right] 오른쪽으로 { $arg1 }° 회전
+    }
+vehicle-model-lean-hint = 0~{ $arg0 }°로 설정하세요. 회전할 때 속도에 따라 차체가 안쪽으로 기울어집니다. 0°로 설정하면 선회 기울기를 끕니다.
+vehicle-model-nudge = { $arg0 ->
+    [right] 오른쪽 { $arg1 }
+    [left] 왼쪽 { $arg1 }
+    [down] 아래 { $arg1 }
+    [up] 위 { $arg1 }
+    [back] 뒤 { $arg1 }
+   *[forward] 앞 { $arg1 }
+    }
+vehicle-model-fit-seat = 앉아서 미세 조정
+vehicle-model-fit-new = 동승석을 추가하고 앉아 보기
+vehicle-model-fit-hint = 이동 키로 차체 기준 앞뒤와 좌우를 조정하세요. 점프로 높이고 손 바꾸기로 낮추며 휠로 간격을 바꿉니다. 우클릭으로 적용하고 웅크리기로 취소합니다.
+vehicle-model-fit-status = 간격 { $arg0 } · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · 우클릭 적용 · 웅크리기 취소
+vehicle-model-fit-blocked = 장애물이 있거나 조정 범위를 벗어난 위치입니다.
+vehicle-model-fit-unavailable = 먼저 내린 뒤 탑승할 수 있는 곳에서 다시 시도하세요.
+vehicle-model-seats-full = 좌석 수가 한도({ $arg0 })에 도달했습니다.
+vehicle-model-seat-name = 좌석 이름
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1239,7 +1277,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] 용량은 게임 연료 단위이며 소비량은 초당 값입니다.
     [boat] 부력은 선박에 적용됩니다. 다른 종류의 설정도 보존됩니다.
     [plane] 날개 면적과 양력은 항공기에 적용됩니다. 다른 종류의 설정도 보존됩니다.
-    [power] 현재 종류의 회전수와 토크를 조정합니다. 자동차용 변속기 설정도 보존됩니다.
+    [power] 이 탈것의 엔진 회전수와 토크를 조절합니다.
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1258,7 +1296,8 @@ vehicle-model-add-here = 발 위치에 지지점 추가
 vehicle-model-anchor = 눈앞에 다시 배치
 vehicle-model-animation = 애니메이션
 vehicle-model-apply = 적용 / 확인
-vehicle-model-auto = 충돌 범위 다시 계산
+vehicle-model-auto = 표시 부품의 모양 사용
+vehicle-model-display-hull = 충돌 범위가 표시 부품을 따라갑니다. 상자를 추가하면 직접 설정한 충돌 범위를 사용합니다.
 vehicle-model-block = 블록
 vehicle-model-center-here = 무게 중심을 발 위치로 설정
 vehicle-model-center-look = 무게 중심을 겨냥한 표면에 설정
@@ -1289,8 +1328,8 @@ vehicle-model-panel = 편집 패널로 돌아가기
 vehicle-model-editor-help = { $arg0 ->
    *[overview] 아래에서 편집 분류를 고른 뒤 대상과 도구를 선택하세요. 저장과 실행 취소는 하단에 있습니다.
     [parts] 표시되는 블록, 아이템, 텍스트를 관리합니다. 부품을 선택하여 내용과 변형을 편집하세요.
-    [seats] 좌석을 선택하여 탑승 위치와 하차 위치를 설정하세요. 운전석은 정확히 하나여야 합니다.
-    [colliders] 충돌 상자를 선택하여 중심과 전체 크기를 편집하세요. 추가하거나 모델에 자동으로 맞출 수 있습니다.
+    [seats] 좌석을 골라 앉아 보고 이름과 하차 지점을 설정하세요. 운전석 옆이나 뒤에 동승석을 추가할 수 있습니다.
+    [colliders] 표시 부품의 윤곽을 확인하거나 직접 충돌 상자를 추가하세요.
     [supports] 접지점을 선택하여 이동하세요. 지면 지지 또는 선박 부력 계산에 사용됩니다.
     [parameters] 매개변수 그룹을 선택한 뒤 필드를 눌러 값을 편집하세요.
     [tools] 미리 보기를 조정하거나 월드에서 대상을 선택하고 초안을 검사하세요. 변경 사항 폐기 시 확인합니다.
@@ -1331,7 +1370,7 @@ vehicle-model-pick-hint = 미리보기를 열어 블록 또는 아이템 부품�
 vehicle-model-place-cancelled = 배치를 취소했습니다 (시간 초과, 편집 상태 변경 또는 직접 취소).
 vehicle-model-place-hint = 겨냥해 배치가 30초 동안 활성화됩니다. 블록이나 미리보기를 바라보고 주 손으로 우클릭하면 확정, 웅크린 채 우클릭하면 취소됩니다.
 vehicle-model-position = 위치 / 미세 조정
-vehicle-model-position-hint = 로컬 좌표: +Y는 위쪽, +Z는 앞쪽입니다. 버튼은 설정한 간격만큼 이동하며, 정확한 값 입력은 절대 위치를 설정합니다.
+vehicle-model-position-hint = 앞뒤와 좌우는 차체 기준입니다. 한 번 누를 때마다 한 간격씩 이동합니다. 정밀 입력에는 로컬 X, Y, Z 좌표를 사용합니다.
 vehicle-model-preview = 개인 미리보기
 vehicle-model-preview-failed = 미리보기를 사용할 수 없습니다. 초안은 유지됩니다: { $arg0 }
 vehicle-model-preview-hint = 미리 보기가 표시됩니다. 모델을 직접 선택하고 조정하려면 3D 선택 모드로 들어가세요.

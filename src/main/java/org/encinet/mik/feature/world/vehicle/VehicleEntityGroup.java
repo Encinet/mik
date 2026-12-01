@@ -43,20 +43,9 @@ final class VehicleEntityGroup {
                 displays.add(display);
             }
             for (VehicleDefinition.Seat seat : instance.body.definition.seats()) {
-                ArmorStand host = world.spawn(location(instance.body.point(seat.position())), ArmorStand.class, entity -> {
-                    entity.setVisible(false);
-                    entity.setMarker(true);
-                    entity.setSmall(true);
-                    entity.setGravity(false);
-                    entity.setInvulnerable(true);
-                    entity.setSilent(true);
-                    entity.setCollidable(false);
-                    entity.setBasePlate(false);
-                });
-                seats.add(host);
-                tag(host);
+                seats.add(createSeat(location(instance.body.point(seat.position())), this::tag));
             }
-            for (VehicleDefinition.Collider _ : instance.body.definition.colliders()) {
+            for (var _ : instance.body.hull.targets(instance.body)) {
                 Interaction interaction = world.spawn(location, Interaction.class);
                 interactions.add(interaction);
                 tag(interaction);
@@ -67,6 +56,20 @@ final class VehicleEntityGroup {
             try { remove(); } catch (RuntimeException cleanup) { exception.addSuppressed(cleanup); }
             throw exception;
         }
+    }
+
+    static ArmorStand createSeat(Location location, java.util.function.Consumer<ArmorStand> initializer) {
+        return location.getWorld().spawn(location, ArmorStand.class, entity -> {
+            entity.setVisible(false);
+            entity.setMarker(true);
+            entity.setSmall(true);
+            entity.setGravity(false);
+            entity.setInvulnerable(true);
+            entity.setSilent(true);
+            entity.setCollidable(false);
+            entity.setBasePlate(false);
+            initializer.accept(entity);
+        });
     }
 
     static Display createDisplay(Location location, VehicleDefinition.Part part, java.util.function.Consumer<Display> initializer) {
@@ -110,18 +113,11 @@ final class VehicleEntityGroup {
     void synchronize() {
         VehicleBody body = instance.body;
         Location origin = location(body.origin());
-        Matrix4f rotation = new Matrix4f().rotate(new Quaternionf().set(body.orientation));
+        Matrix4f rotation = new Matrix4f().rotate(new Quaternionf().set(body.modelOrientation()));
         for (int index = 0; index < displays.size(); index++) {
             Display display = displays.get(index);
             VehicleDefinition.Part part = body.definition.parts().get(index);
-            Matrix4f transform = new Matrix4f(rotation).mul(part.transform());
-            switch (part.animation()) {
-                case FRONT_WHEEL -> transform.rotateY((float) (-body.steering * 0.55)).rotateX((float) body.wheelAngle);
-                case WHEEL -> transform.rotateX((float) body.wheelAngle);
-                case PROPELLER -> transform.rotateZ((float) body.propellerAngle);
-                case RUDDER -> transform.rotateY((float) (-body.steering * 0.55));
-                case BODY -> { }
-            }
+            Matrix4f transform = new Matrix4f(rotation).mul(VehicleHull.pose(part, body));
             if (!display.teleport(origin)) throw new IllegalStateException("Display teleport rejected");
             display.setTransformationMatrix(transform);
             display.setInterpolationDelay(0);
@@ -132,8 +128,9 @@ final class VehicleEntityGroup {
             seat.setYaw((float) yaw);
             VehicleSeatMover.move(seats.get(index), seat);
         }
+        var boxes = body.placed(body.hull.targets(body), body.orientation);
         for (int index = 0; index < interactions.size(); index++) {
-            VehicleCollision.Box box = VehicleCollision.Box.body(body.definition.colliders().get(index), body.origin(), body.orientation);
+            var box = boxes.get(index);
             VehicleVector extent = box.extent();
             Interaction interaction = interactions.get(index);
             interaction.teleport(location(box.center().subtract(new VehicleVector(0, extent.coordinateY(), 0))));

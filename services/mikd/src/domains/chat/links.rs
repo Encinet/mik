@@ -3,7 +3,7 @@ use matrix_sdk::ruma::{MatrixToUri, MatrixUri, OwnedRoomAliasId, OwnedRoomId, Ow
 use mik_protocol::wire::ChatTextRun;
 use regex::Regex;
 use serde::Deserialize;
-use std::{ops::Range, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -293,8 +293,12 @@ fn short_destination(token: &str) -> Option<Url> {
     http_destination(&permalink.to_string())
 }
 
-pub(crate) fn label_text(runs: &[ChatTextRun]) -> String {
-    runs.iter().map(|run| run.text.as_str()).collect()
+pub(crate) fn label_text(runs: &[ChatTextRun]) -> Cow<'_, str> {
+    match runs {
+        [] => Cow::Borrowed(""),
+        [run] => Cow::Borrowed(&run.text),
+        _ => Cow::Owned(runs.iter().map(|run| run.text.as_str()).collect()),
+    }
 }
 
 fn http_destination(raw: &str) -> Option<Url> {

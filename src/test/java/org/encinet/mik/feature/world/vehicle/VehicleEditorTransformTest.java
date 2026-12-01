@@ -74,7 +74,12 @@ class VehicleEditorTransformTest {
             double third = VehicleEditorTransform.nextStep(mode, second);
             assertNotEquals(initial, second);
             assertNotEquals(second, third);
-            assertEquals(initial, VehicleEditorTransform.nextStep(mode, third));
+            double next = VehicleEditorTransform.nextStep(mode, third);
+            if (mode == VehicleEditorTransform.Mode.ROTATE) {
+                assertEquals(90, third);
+                next = VehicleEditorTransform.nextStep(mode, next);
+            }
+            assertEquals(initial, next);
         }
     }
 }

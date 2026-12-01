@@ -312,7 +312,22 @@ public final class PlotRegistry {
     }
 
     public Plot at(UUID world, int x, int y, int z) {
+        return at(spatial, world, x, y, z);
+    }
+
+    boolean inheritsDisabledBlockUpdates(Plot plot) {
+        Plot parent = parentOf(plot);
+        return parent != null && parent.blockUpdatesDisabled();
+    }
+
+    public boolean blockUpdatesDisabled(UUID world, int x, int y, int z) {
         SpatialSnapshot snapshot = spatial;
+        Plot plot = at(snapshot, world, x, y, z);
+        return plot != null && (plot.blockUpdatesDisabled()
+                || plot.subPlot() && snapshot.plots().get(plot.parentId()).blockUpdatesDisabled());
+    }
+
+    private static Plot at(SpatialSnapshot snapshot, UUID world, int x, int y, int z) {
         Map<Long, ChunkCoverage> worldIndex = snapshot.index().get(world);
         if (worldIndex == null) return null;
         ChunkCoverage coverage = worldIndex.get(chunk(x >> 4, z >> 4));

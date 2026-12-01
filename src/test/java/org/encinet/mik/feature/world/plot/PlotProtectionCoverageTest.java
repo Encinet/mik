@@ -8,9 +8,11 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.block.Sign;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.sign.Side;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.entity.ArmorStand;
@@ -24,6 +26,11 @@ import org.bukkit.entity.minecart.StorageMinecart;
 import org.bukkit.event.Event;
 import org.bukkit.event.block.CauldronLevelChangeEvent;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockPhysicsEvent;
+import org.bukkit.event.block.BlockPistonExtendEvent;
+import org.bukkit.event.block.BlockRedstoneEvent;
 import org.bukkit.event.entity.EntityInteractEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.EntityTameEvent;
@@ -50,12 +57,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlotProtectionCoverageTest {
@@ -68,6 +77,88 @@ class PlotProtectionCoverageTest {
                 throw new AssertionError(method.getName());
             });
     private final Player player = player(0);
+
+    @Test
+    void disablingUpdatesStopsPressurePlatesForPlayersAndMobsWithoutRemovingBuildAccess() throws Exception {
+        try (Fixture fixture = fixture(Map.of("collaborator.break", true, "collaborator.switch", true))) {
+            PlotEdits edits = new PlotEdits(fixture.registry);
+            assertThrows(PlotProblem.class, () -> edits.setBlockUpdatesDisabled(fixture.plot, actor, false, true));
+            edits.setBlockUpdatesDisabled(fixture.plot, fixture.plot.owner(), false, true);
+
+            Block plate = block(0, Material.STONE_PRESSURE_PLATE);
+            PlayerInteractEvent step = new PlayerInteractEvent(player, Action.PHYSICAL, null, plate, BlockFace.UP);
+            fixture.guard.interact(step);
+            assertEquals(Event.Result.DENY, step.useInteractedBlock());
+            EntityInteractEvent mob = new EntityInteractEvent(entity(LivingEntity.class, 0), plate);
+            fixture.guard.physicalEntity(mob);
+            assertTrue(mob.isCancelled());
+            BlockRedstoneEvent current = new BlockRedstoneEvent(plate, 0, 15);
+            fixture.guard.redstone(current);
+            assertEquals(0, current.getNewCurrent());
+            BlockRedstoneEvent fallingCurrent = new BlockRedstoneEvent(plate, 9, 0);
+            fixture.guard.redstone(fallingCurrent);
+            assertEquals(9, fallingCurrent.getNewCurrent());
+
+            BlockBreakEvent building = new BlockBreakEvent(plate, player);
+            fixture.guard.breakBlock(building);
+            assertFalse(building.isCancelled());
+
+            edits.setBlockUpdatesDisabled(fixture.plot, fixture.plot.owner(), false, false);
+            PlayerInteractEvent restored = new PlayerInteractEvent(player, Action.PHYSICAL, null, plate, BlockFace.UP);
+            fixture.guard.interact(restored);
+            assertEquals(Event.Result.ALLOW, restored.useInteractedBlock());
+        }
+    }
+
+    @Test
+    void blockedUpdatesCheckBothSidesOfThePlotBoundary() throws Exception {
+        try (Fixture fixture = fixture(Map.of(Plot.BLOCK_UPDATES_DISABLED, true))) {
+            Block inside = block(3);
+            Block outside = block(4);
+            BlockPhysicsEvent outgoing = new BlockPhysicsEvent(outside, inside.getBlockData(), inside);
+            fixture.guard.physics(outgoing);
+            assertTrue(outgoing.isCancelled());
+            BlockPhysicsEvent unrelated = new BlockPhysicsEvent(outside, outside.getBlockData(), block(5));
+            fixture.guard.physics(unrelated);
+            assertFalse(unrelated.isCancelled());
+
+            BlockFromToEvent flowingOut = new BlockFromToEvent(inside, outside);
+            fixture.guard.fluid(flowingOut);
+            assertTrue(flowingOut.isCancelled());
+            BlockFromToEvent internal = new BlockFromToEvent(inside, block(2));
+            fixture.guard.fluid(internal);
+            assertTrue(internal.isCancelled());
+
+            BlockPistonExtendEvent intoPlot = new BlockPistonExtendEvent(outside, List.of(), BlockFace.WEST);
+            fixture.guard.piston(intoPlot);
+            assertTrue(intoPlot.isCancelled());
+            BlockPistonExtendEvent awayFromPlot = new BlockPistonExtendEvent(outside, List.of(), BlockFace.EAST);
+            fixture.guard.piston(awayFromPlot);
+            assertFalse(awayFromPlot.isCancelled());
+        }
+    }
+
+    @Test
+    void childPlotsInheritTheParentsSettingAcrossReload() throws Exception {
+        try (Fixture fixture = fixture(Map.of())) {
+            Plot parent = fixture.plot;
+            Plot child = fixture.registry.createSubPlot(parent.id(), UUID.randomUUID(), "Child",
+                    new PlotPosition(worldId, 0, 64, 0), new PlotPosition(worldId, 3, 67, 3));
+            PlotEdits edits = new PlotEdits(fixture.registry);
+            edits.setBlockUpdatesDisabled(parent, parent.owner(), false, true);
+            assertThrows(PlotProblem.class, () -> edits.setBlockUpdatesDisabled(child, child.owner(), false, false));
+
+            PlotRegistry reloaded = new PlotRegistry(fixture.store);
+            reloaded.load();
+            assertEquals(child.id(), reloaded.at(worldId, 0, 64, 0).id());
+            assertTrue(reloaded.blockUpdatesDisabled(worldId, 0, 64, 0));
+            assertFalse(reloaded.blockUpdatesDisabled(worldId, 4, 64, 0));
+
+            edits.setBlockUpdatesDisabled(parent, parent.owner(), false, false);
+            edits.setBlockUpdatesDisabled(child, child.owner(), false, true);
+            assertTrue(fixture.registry.blockUpdatesDisabled(worldId, 0, 64, 0));
+        }
+    }
 
     @Test
     void pickupAndDropAreIndependentFromContainerAndEntityStorage() throws Exception {
@@ -439,14 +530,23 @@ class PlotProtectionCoverageTest {
         BlockState state = (BlockState) Proxy.newProxyInstance(BlockState.class.getClassLoader(), new Class<?>[]{BlockState.class},
                 (_, method, _) -> { throw new AssertionError(method.getName()); });
         return (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
-                (_, method, _) -> switch (method.getName()) {
+                (_, method, args) -> switch (method.getName()) {
                     case "getWorld" -> world;
                     case "getX" -> blockX;
                     case "getY" -> 64;
                     case "getZ" -> 0;
                     case "getType" -> material;
                     case "getState" -> state;
+                    case "getRelative" -> block(blockX + ((BlockFace) args[0]).getModX());
+                    case "getBlockData" -> blockData();
                     default -> throw new AssertionError(method.getName());
+                });
+    }
+
+    private static BlockData blockData() {
+        return (BlockData) Proxy.newProxyInstance(BlockData.class.getClassLoader(),
+                new Class<?>[]{BlockData.class}, (_, method, _) -> {
+                    throw new AssertionError(method.getName());
                 });
     }
 

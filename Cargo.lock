@@ -3110,7 +3110,6 @@ dependencies = [
  "qqbot-sdk-rs",
  "rand 0.10.4",
  "ratatui",
- "rayon",
  "regex",
  "reqwest 0.13.5",
  "rig-agent",

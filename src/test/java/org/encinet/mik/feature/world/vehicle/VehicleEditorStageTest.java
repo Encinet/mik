@@ -13,7 +13,7 @@ class VehicleEditorStageTest {
         var draft = new VehicleModelDraft(VehicleFixtures.definition(VehicleDefinition.Kind.CAR));
         var before = draft.validate(); var viewer = new Location(world, 20, 64, -10, 37, 89);
         var stage = VehicleEditorStage.fit(draft, viewer);
-        assertTrue(stage.scale() < 1); assertTrue(stage.origin().getY() > viewer.getY());
+        assertTrue(stage.scale() < 1); assertTrue(stage.oriented(draft).getY() > viewer.getY());
         assertEquals(before, draft.validate()); assertFalse(draft.canUndo());
         var center = VehicleModel.bounds(draft.parts()).center(); var floating = stage.world(draft, center);
         assertEquals(65.4, floating.getY(), 1.0E-8);
@@ -22,6 +22,7 @@ class VehicleEditorStageTest {
     @Test void inverseCoordinatesAndFrameChangesRemainExactAtDifferentScalesAndHeadings() {
         for (double scale : new double[]{.02, .1, .6, 1, 2}) for (float yaw : new float[]{0, 37, 90, 180, -170}) {
             var draft = new VehicleModelDraft(VehicleFixtures.definition(VehicleDefinition.Kind.CAR));
+            draft.rotation(new VehicleModelRotation(25, -12, 40));
             var stage = VehicleEditorStage.place(draft, new Location(world, 9, 72, 15, yaw, 0), scale);
             var point = new VehicleVector(.75, 1.2, -2.5);
             var roundtrip = stage.local(draft, stage.world(draft, point));
@@ -31,6 +32,19 @@ class VehicleEditorStageTest {
             var changed = stage.world(draft, draft.position("parts", 0, false));
             assertEquals(0, old.distance(changed), 1.0E-8);
         }
+    }
+    @Test void addingWorldPartsAndPassengerExitsUsesTheDrivingFrameOfAnAlignedModel() {
+        var draft = new VehicleModelDraft(VehicleFixtures.definition(VehicleDefinition.Kind.CAR));
+        var alignment = new VehicleModelRotation(23, 71, -16);
+        draft.rotation(alignment);
+        var part = VehicleFixtures.part(new org.joml.Matrix4f().translation(3, 2, 1).rotateX(.5f).scale(.7f));
+        draft.addWorldParts(java.util.List.of(part));
+        var shown = new org.joml.Matrix4f().rotation(new org.joml.Quaternionf(alignment.orientation())).mul(draft.parts().getLast().transform());
+        assertTrue(shown.equals(part.transform(), 1.0E-5f));
+        draft.seat("add", -1, new VehicleVector(.5, 1, .3), false);
+        var passenger = draft.validate().seats().getLast();
+        var exit = alignment.toBody(passenger.exit().subtract(passenger.position()));
+        assertEquals(0, exit.subtract(new VehicleVector(1.5, 0, 0)).length(), 1.0E-8);
     }
     @Test void zoomKeepsTheModelCenterFixedAfterChoosingANewFront() {
         var draft = new VehicleModelDraft(VehicleFixtures.definition(VehicleDefinition.Kind.CAR));

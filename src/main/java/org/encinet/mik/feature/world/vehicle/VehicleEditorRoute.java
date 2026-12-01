@@ -30,6 +30,7 @@ sealed interface VehicleEditorRoute {
     enum Workspace implements VehicleEditorRoute { INSTANCE }
     enum Utilities implements VehicleEditorRoute { INSTANCE }
     enum Facing implements VehicleEditorRoute { INSTANCE }
+    enum Rotation implements VehicleEditorRoute { INSTANCE }
     enum Center implements VehicleEditorRoute { INSTANCE }
     enum Kinds implements VehicleEditorRoute { INSTANCE }
     record Parameters(int anchor) implements VehicleEditorRoute {
@@ -107,7 +108,7 @@ sealed interface VehicleEditorRoute {
             case Settings _ -> new Parameters(0);
             case Kinds _, Center _ -> new Settings(VehicleEditorParameters.Group.BODY, 0);
             case Library _, Workspace _ -> new Library(0);
-            case Components _, Parameters _, Utilities _, Facing _ -> Workspace.INSTANCE;
+            case Components _, Parameters _, Utilities _, Facing _, Rotation _ -> Workspace.INSTANCE;
         };
     }
 }

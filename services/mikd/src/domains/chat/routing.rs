@@ -4,6 +4,7 @@ use super::{
     model::{Destination, destination, visibility_allows},
 };
 use mik_protocol::wire::{ChatEvent, ChatUserRecord, chat_record::Kind};
+use std::sync::Arc;
 
 pub(crate) struct Committed {
     pub(super) cursor: i64,
@@ -68,8 +69,14 @@ impl Committed {
         ))
     }
 
-    pub(crate) fn paper_event(&self) -> Option<&ChatEvent> {
-        (self.entry.record.as_ref()?.platform != "game").then_some(&self.entry)
+    pub(crate) fn into_paper_event(self: Arc<Self>) -> Option<ChatEvent> {
+        if self.entry.record.as_ref()?.platform == "game" {
+            return None;
+        }
+        Some(match Arc::try_unwrap(self) {
+            Ok(message) => message.entry,
+            Err(shared) => shared.entry.clone(),
+        })
     }
 
     pub(super) fn visible_to(&self, viewer: &str, staff: bool) -> bool {

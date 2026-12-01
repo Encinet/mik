@@ -40,9 +40,9 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use track::{TrackId, TrackRef};
 use uuid::Uuid;
 
@@ -217,10 +217,8 @@ impl Service {
 
     async fn registered_remote(&self, id: TrackId) -> io::Result<identity::Registered> {
         self.identities
-            .tracks(vec![id])
+            .track(id)
             .await?
-            .pop()
-            .flatten()
             .ok_or_else(|| failure(Code::NotFound))
     }
 
@@ -291,10 +289,9 @@ impl Service {
                         "mikd music decode failed track={id} version={version} source=managed_library; original retained"
                     );
                     false
-                } else if let (Some(media), Some(row)) = (
-                    &self.media,
-                    self.identities.tracks(vec![id]).await?.pop().flatten(),
-                ) {
+                } else if let (Some(media), Some(row)) =
+                    (&self.media, self.identities.track(id).await?)
+                {
                     media.report_corrupt(row.record.key, version).await?
                 } else {
                     false
@@ -305,6 +302,18 @@ impl Service {
             Operation::ReadMedia(_) => return Err(invalid("not a control operation")),
         };
         Ok(Outcome::Reply(result))
+    }
+
+    pub(crate) async fn maintain(&self, stop: &CancellationToken) {
+        while tokio::time::timeout(Duration::from_mins(1), stop.cancelled())
+            .await
+            .is_err()
+        {
+            let now = Instant::now();
+            self.cursors.prune_expired(now);
+            self.admin_cursors.prune_expired(now);
+            self.lyrics.prune_expired(now);
+        }
     }
 
     pub(crate) async fn close(&self) -> io::Result<()> {

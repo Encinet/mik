@@ -176,6 +176,78 @@ class WorldMenuScopeTest {
         }
     }
 
+    @Test void aPopoverWaitingForWorldPlacementKeepsTheParentDisplayOnTheClient() throws Exception {
+        try (var f = new Fixture()) {
+            var source = Component.text("Choose");
+            var root = f.service.openRoot(f.player,replacementPage("source","Choose",new AtomicInteger()));
+            f.awaitActive(root);
+            int sourceId = f.textEntity(source);
+            var changed = mock(org.bukkit.block.Block.class);
+            when(changed.getLocation()).thenReturn(f.eye.clone());
+            f.service.onSpaceBlockBreak(new org.bukkit.event.block.BlockBreakEvent(changed,f.player));
+            var label = Component.text("Destination");
+            var clicks = new AtomicInteger();
+            root.openPopover(MenuPopover.attached(UiKey.named("source"),Component.text("Places"),
+                    Ui.stack().size(new UiSize(320,510)).child(Ui.button(label).key("choice")
+                            .primary((_,_) -> clicks.incrementAndGet()).build()).build(),Component.text("Close")).exclusive());
+            var attachment = (MenuPopoverAttachment) f.foreground("popoverAttachment");
+            var popup = ((SceneGeometry) f.foreground("layoutSnapshot")).popover();
+            var path = MenuPopover.scoped(UiSceneTestSupport.element(popup.content().frame(),"choice").path());
+            assertTrue(popup.relativeScale() < 1);
+            assertTrue(attachment.blocked(),"The companion must actually wait for a fresh sample");
+            assertTrue(f.published());
+            assertNotNull(f.surface("source"));
+            assertTrue(f.textEntities(label).isEmpty());
+            assertNull(f.surfaceByPath(path));
+            f.await(() -> attachment.placement() != null);
+            int childId = f.textEntity(label);
+            f.eye.setDirection(MenuSurfaceAttachment.vector(f.surfaceByPath(path).center()).subtract(f.eye.toVector()));
+            f.tick();
+            f.service.onWorldClick(f.click(Action.LEFT_CLICK_AIR,EquipmentSlot.HAND));
+            assertEquals(1,clicks.get(),"The fitted companion draws and picks the same button");
+            root.closePopover();
+            f.awaitVisible();
+            assertFalse(f.destroyed(sourceId));
+            assertTrue(f.destroyed(childId));
+        }
+    }
+
+    @Test void floorAvailabilityReplacesOnlyTheInputProxyAndKeepsTheNumberVisible() throws Exception {
+        try (var f = new Fixture()) {
+            var clock = new AtomicLong();
+            f.clock(clock::get);
+            var scope = f.service.worldPanels();
+            var key = UiKey.named("levels");
+            var label = Component.text("2");
+            var actions = new AtomicInteger();
+            var floor = Ui.button(label).key("floor:80");
+            var page = MenuScene.screen("elevator").animation(FloatingMenuAnimation.DEFAULT.reduced());
+            var mount = f.surface(0);
+            var disabled = page.content(floor.build()).build();
+            var enabled = page.content(floor.primary((_,_) -> actions.incrementAndGet()).build()).build();
+            scope.show(f.player,key,mount,disabled,_ -> true);
+            f.tick();
+            int number = f.textEntity(label);
+            for (var scene : List.of(enabled,disabled,enabled)) {
+                scope.show(f.player,key,mount,scene,_ -> true);
+                f.tick();
+                clock.addAndGet(100_000_000);
+                int before = actions.get();
+                f.service.onWorldClick(f.click(Action.LEFT_CLICK_AIR,EquipmentSlot.HAND));
+                assertEquals(before + (scene == enabled ? 1 : 0),actions.get());
+                assertEquals(number,f.textEntity(label));
+                assertFalse(f.destroyed(number));
+            }
+            var proxies = mockingDetails(f.renderer.constructed().getFirst()).getInvocations().stream()
+                    .filter(call -> call.getMethod().getName().equals("spawn")
+                            && call.getArgument(3) == VirtualMenuEntityRenderer.Kind.INTERACTION)
+                    .map(call -> call.getArgument(1,Integer.class)).toList();
+            assertEquals(2,proxies.size());
+            assertTrue(f.destroyed(proxies.getFirst()));
+            assertNotEquals(proxies.getFirst(),proxies.getLast());
+        }
+    }
+
     @Test void cancelledEntityInteractionsStillPlaceOrCancelAnActiveWindowMove() throws Exception {
         try (var f = new Fixture()) {
             var now = new java.util.concurrent.atomic.AtomicLong(); f.clock(now::get);
@@ -745,13 +817,16 @@ class WorldMenuScopeTest {
         MenuSurfaceAttachment.Surface surface(UUID owner, String key) throws Exception {
             var geometry = (SceneGeometry)foreground("layoutSnapshot");
             String path = buttonPath(geometry,(MenuWorkspaceSession)foreground("workspace"),owner,key);
+            return surfaceByPath(path);
+        }
+        MenuSurfaceAttachment.Surface surfaceByPath(String path) throws Exception {
             for (Object button : (java.util.List<?>)foreground("buttons")) {
                 var id = button.getClass().getDeclaredField("id"); id.setAccessible(true);
                 if (!path.equals(id.get(button))) continue;
                 var surface = button.getClass().getDeclaredField("surface"); surface.setAccessible(true);
                 return (MenuSurfaceAttachment.Surface)surface.get(button);
             }
-            throw new AssertionError("Missing button: "+key);
+            throw new AssertionError("Missing button: "+path);
         }
         private static String buttonPath(SceneGeometry geometry, MenuWorkspaceSession workspace, UUID owner, String key) {
             return geometry.frame().elements().stream().filter(node -> node.node().key().value().equals(key))
@@ -771,6 +846,21 @@ class WorldMenuScopeTest {
             return event.isCancelled();
         }
         void tick() throws Exception { var method = FloatingMenuService.class.getDeclaredMethod("tick"); method.setAccessible(true); method.invoke(service); }
+        List<Integer> textEntities(Component label) {
+            return mockingDetails(renderer.constructed().getFirst()).getInvocations().stream()
+                    .filter(call -> call.getMethod().getName().equals("text") && label.equals(call.getArgument(2)))
+                    .map(call -> call.getArgument(1,Integer.class)).distinct().toList();
+        }
+        int textEntity(Component label) {
+            var ids = textEntities(label);
+            assertEquals(1,ids.size(),label.toString());
+            return ids.getFirst();
+        }
+        boolean destroyed(int id) {
+            return mockingDetails(renderer.constructed().getFirst()).getInvocations().stream()
+                    .filter(call -> call.getMethod().getName().equals("destroy"))
+                    .anyMatch(call -> java.util.Arrays.stream((int[]) call.getRawArguments()[1]).anyMatch(removed -> removed == id));
+        }
         boolean published() throws Exception { return foreground("pendingLayout") == null && (boolean) foreground("visualsSpawned"); }
         boolean hasControl(UUID owner, String key) throws Exception {
             var geometry = (SceneGeometry) foreground("layoutSnapshot");

@@ -964,6 +964,10 @@ plot-member-removed = Project member removed.
 plot-menu-access = Members and permissions
 plot-menu-add-member = Add member
 plot-menu-atmosphere = Atmosphere
+plot-menu-block-updates-allowed = Block updates: Allowed
+plot-menu-block-updates-disabled = Block updates: Blocked
+plot-menu-block-updates-hint = Blocks pressure plates, redstone, fluid flow, and natural growth.
+plot-menu-block-updates-inherited = Block updates are disabled by the parent plot.
 plot-menu-clear = Clear
 plot-menu-confirm-delete = Delete the registration for { $arg0 }? Protection, member permissions and settings will be removed. This cannot be undone; buildings will remain.
 plot-menu-confirm-subplot-transfer = Transfer { $arg0 } to { $arg1 }? The parent owner keeps oversight.
@@ -1146,7 +1150,7 @@ vehicle-menu-label =
         [hide-preview] Hide 3D preview
         [reload-hint] All vehicles must be empty with engines stopped. Unsaved drafts remain; externally changed models must be reopened.
         [pick-hint] Aim at a display, then right-click to select its group. Sneak-right-click cancels; expires in 30 seconds.
-        [spawn-hint] World coordinates; defaults are four blocks ahead. The vehicle faces your current heading.
+        [spawn-hint] The default position is four blocks ahead. The driving direction follows your horizontal view at spawn.
         [zoom-in] Zoom in
         [zoom-out] Zoom out
         [frame] Reframe in front
@@ -1176,9 +1180,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] Forward accelerates, backward brakes, left/right steers and jump applies the handbrake. In manual mode, scroll to shift; swap hands to change mode.
-        [BOAT] Forward/backward or scroll changes thrust. Left/right steers. Swap hands to toggle stability assist.
-       *[PLANE] Forward/backward pitches, left/right turns and banks, and scroll changes thrust. Jump brakes on the ground. Swap hands to toggle stability assist.
+        [ROAD] Forward accelerates, backward brakes, left/right steers and jump applies the handbrake. In manual mode, scroll to shift; swap hands to change mode.
+        [WATER] Forward/backward or scroll changes thrust. Left/right steers. Swap hands to toggle stability assist.
+       *[FLIGHT] Forward/backward pitches, left/right turns and banks, and scroll changes thrust. Jump brakes on the ground. Swap hands to toggle stability assist.
     }
     Close the menu to use scroll and swap-hand shortcuts. Sneak to get out.
 vehicle-dash-assisted = Stability assist
@@ -1229,12 +1233,13 @@ vehicle-group-selected = Selected group: { $arg0 ->
        *[other] { $arg0 } display entities
     } · root { $arg1 }
 vehicle-hud-boat = { $arg0 } kn  ·  Thrust { $arg1 }%  ·  Heading { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h  ·  Alt { $arg1 } m  ·  VS { $arg2 } m/s  ·  Throttle { $arg3 }%  ·  { $arg4 }
 vehicle-hud-status = Fuel { $arg0 }%  ·  Condition { $arg1 }%  ·  { $arg2 }
 vehicle-model-center = Center of mass
 vehicle-model-choice = { $arg0 ->
     [CAR] Car
+    [MOTORCYCLE] Motorcycle
     [BOAT] Boat
     [PLANE] Plane
     [BODY] Body
@@ -1267,6 +1272,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] Top speed (km/h)
     [support-length] Support travel (m)
     [grip] Grip
+    [maximum-lean] Maximum cornering lean (°)
     [center-of-mass] Center of mass
     [inertia] Rotational inertia X/Y/Z
     [engine-torque] Peak torque
@@ -1297,21 +1303,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] Pitch
+    [yaw] Yaw
+    [roll] Roll
     [size-x] Full width X (m)
     [size-y] Full height Y (m)
     [size-z] Full length Z (m)
    *[other] { $arg0 }
     }
 vehicle-model-field-range = Allowed range: 0 < value ≤ { $arg0 }
-vehicle-model-front = Vehicle front (+Z)
+vehicle-model-front = Set vehicle front
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] Current −X side
-    [back] Current rear (−Z)
-    [positive-x] Current +X side
-    [look] Use my horizontal look direction (nearest quarter turn)
-   *[other] Set this side as front
+    [left] Use the left side
+    [right] Use the right side
+    [back] Use the rear
+   *[look] Choose by looking
     }
-vehicle-model-front-hint = Choose the front arrow in 3D. The body stays in place; seats, exits and physics points change basis together. Changes use 90° increments and can be undone.
+vehicle-model-front-hint = The blue arrow shows the driving direction. Face along it to identify left and right. Choose a side to make it the new front. The body stays in place.
+vehicle-model-front-look-hint = Face the direction you want to drive and right-click to choose the nearest side. Sneak and right-click to cancel.
+vehicle-model-driving-direction = ↑ Driving direction
+vehicle-model-rotation = Rotate whole vehicle
+vehicle-model-rotation-hint = Align the body and its seats with the blue driving arrow. Adjust pitch, yaw or roll in steps, or enter exact angles.
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] Nose down { $arg1 }°
+    [nose-up] Nose up { $arg1 }°
+    [bank-left] Lean left { $arg1 }°
+    [bank-right] Lean right { $arg1 }°
+    [left] Turn left { $arg1 }°
+   *[right] Turn right { $arg1 }°
+    }
+vehicle-model-lean-hint = Choose 0–{ $arg0 }°. The vehicle leans into turns according to its speed. At 0° it stays upright on level ground.
+vehicle-model-nudge = { $arg0 ->
+    [right] Right { $arg1 }
+    [left] Left { $arg1 }
+    [down] Down { $arg1 }
+    [up] Up { $arg1 }
+    [back] Back { $arg1 }
+   *[forward] Forward { $arg1 }
+    }
+vehicle-model-fit-seat = Sit and adjust
+vehicle-model-fit-new = Add and try a passenger seat
+vehicle-model-fit-hint = Use movement keys relative to the front. Jump to raise the seat, swap hands to lower it, and scroll to change the step. Right-click to apply or sneak to cancel.
+vehicle-model-fit-status = Step { $arg0 } · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · Right-click to apply · Sneak to cancel
+vehicle-model-fit-blocked = That position is obstructed or outside the fitting area.
+vehicle-model-fit-unavailable = Dismount first and try where mounting is allowed.
+vehicle-model-seats-full = Seat limit reached ({ $arg0 }).
+vehicle-model-seat-name = Seat name
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1341,7 +1379,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] Capacity and consumption use game fuel units. Consumption is measured per second.
     [boat] Buoyancy applies to boats; other type settings are preserved.
     [plane] Wing area and lift apply to planes; other type settings are preserved.
-    [power] RPM and torque for the current vehicle type. Gearbox settings are retained for cars.
+    [power] Adjust engine speed and torque for this vehicle.
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1360,7 +1398,8 @@ vehicle-model-add-here = Add support at my feet
 vehicle-model-anchor = Reframe in front
 vehicle-model-animation = Animation
 vehicle-model-apply = Apply / confirm
-vehicle-model-auto = Rebuild collision bounds
+vehicle-model-auto = Use display shapes
+vehicle-model-display-hull = Collision follows the display parts. Add a box to switch to custom collision.
 vehicle-model-block = Block
 vehicle-model-center-here = Set center of mass at my feet
 vehicle-model-center-look = Set center of mass on the surface I look at
@@ -1391,8 +1430,8 @@ vehicle-model-panel = Return to editor panel
 vehicle-model-editor-help = { $arg0 ->
    *[overview] Choose what to edit below. Select an object, then choose its tool. Save controls stay at the bottom.
     [parts] Edit visible blocks, items and text. Select a part to change its content or transform.
-    [seats] Select a seat to set its position and exit. The model must have one driver seat.
-    [colliders] Select a collision box to change its center and full dimensions. Add a box or fit one to the model.
+    [seats] Select a seat to try it, name it or set its exit. Add passenger seats beside the driver or in the back.
+    [colliders] Check the outline of the displayed model or add custom collision boxes.
     [supports] Select a contact point to move it. These points provide ground support or buoyancy.
     [parameters] Choose a parameter group, then select a field to edit its value.
     [tools] Adjust the preview, pick objects in the world or check the draft. Discarding requires confirmation.
@@ -1433,7 +1472,7 @@ vehicle-model-pick-hint = Open a preview and look at a block or item part, or se
 vehicle-model-place-cancelled = Aim placement cancelled (expired, editing state changed or explicitly cancelled).
 vehicle-model-place-hint = Aim placement is armed for 30 seconds. Look at a world block or your preview, then right-click with your main hand to confirm; sneak-right-click cancels.
 vehicle-model-position = Position / fine adjustment
-vehicle-model-position-hint = Local coordinates: +Y is up, +Z is the front. Buttons move by the chosen step; exact input sets an absolute position.
+vehicle-model-position-hint = Directions are relative to the vehicle front. Each click moves one step. Exact input uses local X, Y and Z coordinates.
 vehicle-model-preview = Private preview
 vehicle-model-preview-failed = Preview unavailable; your draft is retained: { $arg0 }
 vehicle-model-preview-hint = Preview shown. Enter 3D picking mode to select and adjust the model directly.

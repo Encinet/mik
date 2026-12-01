@@ -88,9 +88,10 @@ class VehicleDisplayPickerTest {
     }
 
     @Test void parallelAndInsideBoxRaysHaveFiniteBoundedIntersections() {
-        assertEquals(5, VehicleDisplayPicker.intersection(new Vector3f(0.5f, 0.5f, -5), new Vector3f(0, 0, 1), 0, 1));
-        assertEquals(0, VehicleDisplayPicker.intersection(new Vector3f(0.5f), new Vector3f(0, 0, 1), 0, 1));
-        assertEquals(-1, VehicleDisplayPicker.intersection(new Vector3f(2, 0, -5), new Vector3f(0, 0, 1), 0, 1));
-        assertEquals(-1, VehicleDisplayPicker.intersection(new Vector3f(), new Vector3f(Float.NaN), 0, 1));
+        var cube = VehicleCollision.Box.axisAligned(VehicleVector.ZERO, new VehicleVector(1, 1, 1));
+        var forward = new VehicleVector(0, 0, 1);
+        assertEquals(5, cube.ray(new VehicleVector(.5, .5, -5), forward, 32));
+        assertEquals(0, cube.ray(new VehicleVector(.5, .5, .5), forward, 32));
+        assertEquals(Double.POSITIVE_INFINITY, cube.ray(new VehicleVector(2, 0, -5), forward, 32));
     }
 }

@@ -13,8 +13,27 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
                          List<VehicleVector> supports, double supportLength, double grip,
                          double maximumSpeed, double fuelCapacity, double consumption,
                          Engine engine, double buoyancy, double wingArea, double lift,
-                         List<Part> parts) {
-    enum Kind { CAR, BOAT, PLANE }
+                         List<Part> parts, VehicleModelRotation rotation, double maximumLean) {
+    enum Drive {
+        ROAD(2), WATER(3), FLIGHT(3);
+        final int minimumSupports;
+        Drive(int minimumSupports) { this.minimumSupports = minimumSupports; }
+    }
+    enum Kind {
+        CAR(Drive.ROAD, 1200, 240, 0), MOTORCYCLE(Drive.ROAD, 220, 75, 45),
+        BOAT(Drive.WATER, 1800, 240, 0), PLANE(Drive.FLIGHT, 900, 1100, 0);
+        final Drive drive;
+        final double defaultMass;
+        final double defaultTorque;
+        final double defaultLean;
+        Kind(Drive drive, double defaultMass, double defaultTorque, double defaultLean) {
+            this.drive = drive;
+            this.defaultMass = defaultMass;
+            this.defaultTorque = defaultTorque;
+            this.defaultLean = defaultLean;
+        }
+        boolean hasGearbox() { return drive == Drive.ROAD; }
+    }
     enum PartKind { BLOCK, ITEM, TEXT }
     enum Animation { BODY, FRONT_WHEEL, WHEEL, PROPELLER, RUDDER }
     static final double INERTIA_LIMIT = 100000000;
@@ -24,7 +43,7 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
             Map.entry("wing-area", 1000.0), Map.entry("lift", 10.0), Map.entry("engine.torque", 100000.0),
             Map.entry("engine.idle-rpm", 10000.0), Map.entry("engine.redline-rpm", 50000.0), Map.entry("engine.inertia", 100.0),
             Map.entry("engine.wheel-radius", 4.0), Map.entry("engine.final-drive", 20.0), Map.entry("engine.reverse-ratio", 20.0),
-            Map.entry("engine.shift-seconds", 5.0));
+            Map.entry("engine.shift-seconds", 5.0), Map.entry("maximum-lean", 70.0));
 
     record Collider(VehicleVector center, VehicleVector halfSize) {
         Collider {
@@ -37,11 +56,20 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
         }
     }
 
-    record Seat(VehicleVector position, VehicleVector exit, boolean driver) {
+    static final int MAX_SEATS = 16;
+    record Seat(VehicleVector position, VehicleVector exit, boolean driver, String name) {
+        Seat(VehicleVector position, VehicleVector exit, boolean driver) { this(position, exit, driver, ""); }
         Seat {
             Objects.requireNonNull(position);
             Objects.requireNonNull(exit);
             if (position.length() > 24 || exit.length() > 24) throw new IllegalArgumentException("Seat exceeds 24 blocks");
+            name = cleanName(name);
+        }
+        static String cleanName(String value) {
+            String name = value.strip();
+            if (name.codePointCount(0, name.length()) > 32 || name.codePoints().anyMatch(Character::isISOControl))
+                throw new IllegalArgumentException("Use a single line of at most 32 characters");
+            return name;
         }
     }
 
@@ -95,6 +123,11 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
             org.bukkit.entity.ItemDisplay.ItemDisplayTransform.valueOf(itemTransform);
             org.bukkit.entity.TextDisplay.TextAlignment.valueOf(alignment);
         }
+        Part transformedBy(Matrix4fc basis) {
+            return new Part(kind, payload, new Matrix4f(basis).mul(transform), animation, billboard, itemTransform,
+                    alignment, blockLight, skyLight, background, lineWidth, textOpacity, shadow, seeThrough);
+        }
+
         @Override public Matrix4fc transform() { return new Matrix4f(transform); }
     }
 
@@ -121,8 +154,10 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
         seats = List.copyOf(seats);
         supports = List.copyOf(supports);
         parts = List.copyOf(parts);
-        if (colliders.isEmpty() || colliders.size() > 16 || parts.isEmpty() || parts.size() > 128
-                || seats.isEmpty() || seats.size() > 16 || supports.size() < 3 || supports.size() > 16)
+        Objects.requireNonNull(rotation);
+        scalar("maximum-lean", maximumLean);
+        if (colliders.size() > 16 || parts.isEmpty() || parts.size() > 128
+                || seats.isEmpty() || seats.size() > MAX_SEATS || supports.size() < kind.drive.minimumSupports || supports.size() > 16)
             throw new IllegalArgumentException("Invalid component count");
         if (seats.stream().filter(Seat::driver).count() != 1) throw new IllegalArgumentException("Exactly one driver seat required");
         if (supports.stream().anyMatch(point -> point.length() > 24))
@@ -130,29 +165,38 @@ record VehicleDefinition(String id, Kind kind, double mass, VehicleVector center
     }
 
     static VehicleDefinition preset(String id, Kind kind, List<Part> parts, Collider bounds) {
-        double mass = switch (kind) { case CAR -> 1200; case BOAT -> 1800; case PLANE -> 900; };
         VehicleVector half = bounds.halfSize();
         VehicleVector center = bounds.center();
-        List<VehicleVector> supports = List.of(
-                new VehicleVector(center.coordinateX() - half.coordinateX() * 0.8, center.coordinateY() - half.coordinateY() + 0.3, center.coordinateZ() + half.coordinateZ() * 0.75),
-                new VehicleVector(center.coordinateX() + half.coordinateX() * 0.8, center.coordinateY() - half.coordinateY() + 0.3, center.coordinateZ() + half.coordinateZ() * 0.75),
-                new VehicleVector(center.coordinateX() - half.coordinateX() * 0.8, center.coordinateY() - half.coordinateY() + 0.3, center.coordinateZ() - half.coordinateZ() * 0.75),
-                new VehicleVector(center.coordinateX() + half.coordinateX() * 0.8, center.coordinateY() - half.coordinateY() + 0.3, center.coordinateZ() - half.coordinateZ() * 0.75));
-        return new VehicleDefinition(id, kind, mass, center,
+        double axleHeight = center.coordinateY() - half.coordinateY() + 0.3;
+        List<VehicleVector> supports = kind == Kind.MOTORCYCLE ? List.of(
+                new VehicleVector(center.coordinateX(), axleHeight, center.coordinateZ() + half.coordinateZ() * 0.75),
+                new VehicleVector(center.coordinateX(), axleHeight, center.coordinateZ() - half.coordinateZ() * 0.75)) : List.of(
+                new VehicleVector(center.coordinateX() - half.coordinateX() * 0.8, axleHeight, center.coordinateZ() + half.coordinateZ() * 0.75),
+                new VehicleVector(center.coordinateX() + half.coordinateX() * 0.8, axleHeight, center.coordinateZ() + half.coordinateZ() * 0.75),
+                new VehicleVector(center.coordinateX() - half.coordinateX() * 0.8, axleHeight, center.coordinateZ() - half.coordinateZ() * 0.75),
+                new VehicleVector(center.coordinateX() + half.coordinateX() * 0.8, axleHeight, center.coordinateZ() - half.coordinateZ() * 0.75));
+        var seat = new Seat(center.add(new VehicleVector(0, .1, 0)), center.add(new VehicleVector(half.coordinateX() + 1, 0, 0)), true);
+        return preset(id, kind, parts, bounds, List.of(seat), supports);
+    }
+
+    static VehicleDefinition preset(String id, Kind kind, List<Part> parts, Collider bounds, List<Seat> seats, List<VehicleVector> supports) {
+        var half = bounds.halfSize();
+        double mass = kind.defaultMass;
+        return new VehicleDefinition(id, kind, mass, bounds.center(),
                 new VehicleVector(mass * (half.coordinateY() * half.coordinateY() + half.coordinateZ() * half.coordinateZ()) / 3,
                         mass * (half.coordinateX() * half.coordinateX() + half.coordinateZ() * half.coordinateZ()) / 3,
                         mass * (half.coordinateX() * half.coordinateX() + half.coordinateY() * half.coordinateY()) / 3),
-                List.of(bounds), List.of(new Seat(center.add(new VehicleVector(0, 0.1, 0)),
-                center.add(new VehicleVector(half.coordinateX() + 1, 0, 0)), true)), supports,
+                List.of(), seats, supports,
                 0.3, 0.95, kind == Kind.PLANE ? 65 : 40, 100, 0.015,
-                new Engine(kind == Kind.PLANE ? 1100 : 240, 800, 6500, 0.5, 0.35, 3.8, 3.2,
-                        List.of(3.3, 2.1, 1.45, 1.05, 0.82), 0.3), 2.5, 16, 1.1, parts);
+                new Engine(kind.defaultTorque, 800, 6500, 0.5, 0.35, 3.8, 3.2,
+                List.of(3.3, 2.1, 1.45, 1.05, 0.82), 0.3), 2.5, 16, 1.1, parts, VehicleModelRotation.LEVEL, kind.defaultLean);
     }
 
     static Kind parseKind(String input) { return Kind.valueOf(input.toUpperCase(Locale.ROOT)); }
     static void scalar(String field, double value) {
         Double maximum = SCALAR_LIMITS.get(field);
         if (maximum == null) throw new IllegalArgumentException("Unknown scalar field: " + field);
+        if (field.equals("maximum-lean") && value == 0) return;
         positive(value, field, maximum);
     }
     static void vector(String field, VehicleVector value) {

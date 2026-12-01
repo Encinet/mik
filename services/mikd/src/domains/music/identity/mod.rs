@@ -1,14 +1,17 @@
 //! Persistent mapping from upstream locators to stable track IDs.
 mod database;
 
-use super::track::{ResolverInput, TrackId, TrackRecord, TrackRef, search_rank};
+use super::{
+    media::ReadyTracks,
+    track::{ResolverInput, TrackId, TrackRecord, TrackRef, search_rank},
+};
 use database::{Database, check_cancelled};
 use mik_protocol::music::{
     MusicTrackData,
     music_track_data::{Availability, State},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     path::Path,
     sync::{
@@ -38,10 +41,10 @@ pub(super) struct Registered {
 }
 
 impl Registered {
-    pub fn display(&self, ready: &BTreeSet<TrackRef>) -> MusicTrackData {
+    pub fn display(&self, ready: bool) -> MusicTrackData {
         let availability = if self.retired {
             Availability::Unavailable
-        } else if ready.contains(&self.record.key) {
+        } else if ready {
             Availability::Ready
         } else {
             Availability::NeedsPreparation
@@ -127,38 +130,59 @@ impl IdentityStore {
         }).await
     }
 
-    pub async fn tracks(&self, ids: Vec<TrackId>) -> io::Result<Vec<Option<Registered>>> {
+    pub async fn track(&self, id: TrackId) -> io::Result<Option<Registered>> {
+        self.0
+            .call(move |db, _| {
+                db.prepare_cached(&format!("SELECT {COLUMNS} FROM identities WHERE id=?1"))?
+                    .query_row([id.to_string()], read)
+                    .optional()
+            })
+            .await
+    }
+
+    pub async fn summaries_by_id(
+        &self,
+        ids: Vec<TrackId>,
+    ) -> io::Result<Vec<(TrackId, Option<Registered>)>> {
         self.0
             .call(move |db, cancel| {
-                let mut query =
-                    db.prepare_cached(&format!("SELECT {COLUMNS} FROM identities WHERE id=?1"))?;
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {SUMMARY_COLUMNS} FROM identities WHERE id=?1"
+                ))?;
                 ids.into_iter()
                     .map(|id| {
                         check_cancelled(cancel)?;
-                        query.query_row([id.to_string()], read).optional()
+                        Ok((id, query.query_row([id.to_string()], read).optional()?))
                     })
                     .collect()
             })
             .await
     }
 
-    pub async fn by_keys(&self, keys: Vec<TrackRef>) -> io::Result<Vec<Registered>> {
+    pub async fn summaries_by_key<T: Send + 'static>(
+        &self,
+        items: Vec<T>,
+        key_of: fn(&T) -> &TrackRef,
+    ) -> io::Result<Vec<(T, Option<Registered>)>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
         self.0
             .call(move |db, cancel| {
                 let mut query = db.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM identities WHERE namespace=?1 AND source_key=?2"
+                    "SELECT {SUMMARY_COLUMNS} FROM identities WHERE namespace=?1 AND source_key=?2"
                 ))?;
-                let mut found = Vec::new();
-                for key in keys {
-                    check_cancelled(cancel)?;
-                    if let Some(row) = query
-                        .query_row(params![key.platform, key.id], read)
-                        .optional()?
-                    {
-                        found.push(row);
-                    }
-                }
-                Ok(found)
+                items
+                    .into_iter()
+                    .map(|item| {
+                        check_cancelled(cancel)?;
+                        let key = key_of(&item);
+                        let row = query
+                            .query_row(params![key.platform, key.id], read)
+                            .optional()?;
+                        Ok((item, row))
+                    })
+                    .collect()
             })
             .await
     }
@@ -210,13 +234,12 @@ impl IdentityStore {
                 let mut rows =
                     query.query(params_from_iter(std::iter::once(after).chain(provider)))?;
                 let mut found = Vec::new();
-                let ready = BTreeSet::new();
                 while found.len() < count
                     && let Some(row) = rows.next()?
                 {
                     check_cancelled(cancel)?;
                     let row = read(row)?;
-                    let track = row.display(&ready);
+                    let track = row.display(false);
                     if search_rank(&keyword, &track.title, &track.artist, &track.album, "")
                         .is_some()
                     {
@@ -230,11 +253,10 @@ impl IdentityStore {
 
     pub async fn ready_page(
         &self,
-        keys: Vec<TrackRef>,
+        ready: Arc<ReadyTracks>,
         after: String,
         limit: usize,
     ) -> io::Result<Vec<MusicTrackData>> {
-        let ready = keys.iter().cloned().collect::<BTreeSet<_>>();
         self.0
             .call(move |db, cancel| {
                 let mut query = db.prepare_cached(&format!(
@@ -242,13 +264,13 @@ impl IdentityStore {
                  WHERE namespace=?1 AND source_key=?2 AND retired=0 AND id>?3"
                 ))?;
                 let mut found = BTreeMap::new();
-                for key in keys {
+                for key in &ready.tracks {
                     check_cancelled(cancel)?;
                     if let Some(row) = query
                         .query_row(params![key.platform, key.id, after], read)
                         .optional()?
                     {
-                        found.insert(row.id, row.display(&ready));
+                        found.insert(row.id, row.display(true));
                         if found.len() > limit {
                             found.pop_last();
                         }
@@ -262,7 +284,7 @@ impl IdentityStore {
     pub async fn search(
         &self,
         keyword: String,
-        ready: BTreeSet<TrackRef>,
+        ready: Arc<ReadyTracks>,
         ready_only: bool,
         limit: usize,
     ) -> io::Result<(BTreeMap<String, MusicTrackData>, bool)> {
@@ -277,10 +299,11 @@ impl IdentityStore {
                 while let Some(row) = rows.next()? {
                     check_cancelled(cancel)?;
                     let record = read(row)?;
-                    if ready_only && !ready.contains(&record.record.key) {
+                    let is_ready = ready.tracks.contains(&record.record.key);
+                    if ready_only && !is_ready {
                         continue;
                     }
-                    let track = record.display(&ready);
+                    let track = record.display(is_ready);
                     if let Some(score) =
                         search_rank(&keyword, &track.title, &track.artist, &track.album, "")
                     {
@@ -303,10 +326,24 @@ impl IdentityStore {
     }
 
     pub async fn resolver_input(&self, key: &TrackRef) -> io::Result<Option<ResolverInput>> {
-        self.by_keys(vec![key.clone()])
-            .await?
-            .pop()
-            .map(|row| ResolverInput::from_record(&row.record))
+        let key = key.clone();
+        let stored = self
+            .0
+            .call(move |db, _| {
+                db.prepare_cached(
+                "SELECT provider, music_info FROM identities WHERE namespace=?1 AND source_key=?2",
+            )?.query_row(params![key.platform, key.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }).optional()
+            })
+            .await?;
+        stored
+            .map(|(provider, info)| {
+                Ok(ResolverInput {
+                    provider,
+                    info: serde_json::from_str(&info).map_err(io::Error::other)?,
+                })
+            })
             .transpose()
     }
 }
@@ -318,10 +355,10 @@ fn parse_id(value: &str) -> rusqlite::Result<TrackId> {
 }
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Registered> {
-    let key = TrackRef::new(&row.get::<_, String>(1)?, row.get(2)?)
+    let key = TrackRef::new(row.get_ref(1)?.as_str()?, row.get(2)?)
         .ok_or(rusqlite::Error::InvalidQuery)?;
     Ok(Registered {
-        id: parse_id(&row.get::<_, String>(0)?)?,
+        id: parse_id(row.get_ref(0)?.as_str()?)?,
         retired: row.get(9)?,
         record: TrackRecord {
             key,

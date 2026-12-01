@@ -91,6 +91,10 @@ public final class MusicModule {
                 rooms, discs);
         listener = new MusicDeviceListener(
                 plugin, devices, playbackService, workspace, recordSilencer, permission, rooms);
+        playbackService.setOutputInvalidated((location, device, loss) -> {
+            rooms.outputInvalidated(location, device, loss);
+            devices.outputInvalidated(location, device, loss);
+        });
         commands = new MusicCommandRegistrar(workspace, language);
     }
     public void enable() {

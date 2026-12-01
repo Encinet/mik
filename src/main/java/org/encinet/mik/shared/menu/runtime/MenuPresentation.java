@@ -33,11 +33,11 @@ import org.encinet.mik.shared.menu.ui.UiFrame;
 public final class MenuPresentation {
     private final MenuLayoutState layout = new MenuLayoutState();
     private record Reference(FloatingMenuAnchorResolver.ReadingFrame reading, FloatingMenuSpatialFrame spatialFrame,
-                             FloatingMenuAnchorMode anchorMode, double interfaceScale, double typography,
+                             FloatingMenuAnchorMode anchorMode, double preferredScale, double typography,
                              FloatingMenuFieldOfView fieldOfView) {
         boolean matches(MenuScene scene, double scale, double textScale, FloatingMenuFieldOfView fov) {
             return spatialFrame == scene.spatialFrame() && anchorMode == scene.anchorMode()
-                    && interfaceScale == scale && typography == textScale && fieldOfView.equals(fov);
+                    && preferredScale == scale && typography == textScale && fieldOfView.equals(fov);
         }
     }
     private Reference reference;
@@ -56,13 +56,13 @@ public final class MenuPresentation {
         var timing = MenuTiming.start("world_layout");
         try {
             return layout.measureWithin(scene,viewport,typography,FloatingMenuFieldOfView.DEFAULT,1,theme,entityCapacity,
-                    content -> SceneGeometry.measureBase(content,typography,FloatingMenuFieldOfView.DEFAULT,1,theme,layout.measurements(),viewport));
+                    content -> SceneGeometry.measureFixed(content,typography,FloatingMenuFieldOfView.DEFAULT,1,theme,layout.measurements(),viewport));
         } finally { MenuTiming.finish(timing); }
     }
 
     public record Frame(SceneGeometry geometry, Optional<FloatingMenuAnchorResolver.Anchor> anchor) { }
 
-    SceneGeometry measure(MenuScene scene, FloatingMenuPreferences preferences,
+    SceneGeometry measure(MenuScene scene, FloatingMenuPreferences preferences, boolean free,
                           BiFunction<MenuScene, UiFrame, MenuScene> companion) {
         double typography = preferences.typographyFactor(), scale = preferences.layout().factor();
         var fov = preferences.fieldOfView();
@@ -72,11 +72,9 @@ public final class MenuPresentation {
             return layout.measureCandidate(scene, typography, fov, scale, theme, content -> {
                 var base = SceneGeometry.measureBase(content, typography, fov, scale, theme, layout.measurements());
                 var requested = companion.apply(content, base.frame());
-                var reading = reference != null && reference.matches(content, scale, typography, fov)
-                        ? MenuReadingParameters.from(new Location(null, 0, 0, 0),
-                        reference.reading().at(new Location(null, 0, 0, 0), new Vector(0, 0, 1)), fov, scale)
-                        : MenuReadingParameters.estimated(base.bounds(), fov, scale, content.readingFraming(fov));
-                return base.withPopover(requested, typography, fov, scale, theme, reading, layout.measurements());
+                if (requested.popover() == null) return base;
+                var reading = placement(base, preferences, free).readingParameters();
+                return base.withPopover(requested, typography, fov, theme, reading, layout.measurements());
             });
         } finally { MenuTiming.finish(timing); }
     }
@@ -105,9 +103,9 @@ public final class MenuPresentation {
                 content = companion.apply(content, base.frame());
                 anchor = place(content, base);
                 var readingFraming = content.readingFraming(fov);
-                MenuReadingParameters reading = anchor.map(value -> MenuReadingParameters.from(eye, value, fov, scale))
-                        .orElseGet(() -> MenuReadingParameters.estimated(base.bounds(), fov, scale, readingFraming));
-                return base.withPopover(content, typography, fov, scale, theme, reading, layout.measurements());
+                MenuReadingParameters reading = anchor.map(value -> MenuReadingParameters.from(eye, value, fov, base.layoutScale()))
+                        .orElseGet(() -> MenuReadingParameters.estimated(base.bounds(), fov, base.layoutScale(), readingFraming));
+                return base.withPopover(content, typography, fov, theme, reading, layout.measurements());
             }
         }
         var pass = new Pass();
@@ -122,12 +120,13 @@ public final class MenuPresentation {
     }
 
     FloatingMenuAnchorResolver.Anchor resolve(Location eye, Vector forward, MenuScene scene, SceneGeometry geometry,
-                                              double typography, double interfaceScale, FloatingMenuFieldOfView fieldOfView) {
-        return resolve(null, eye, forward, scene, geometry, typography, interfaceScale, fieldOfView);
+                                              double typography, double preferredScale, FloatingMenuFieldOfView fieldOfView) {
+        return resolve(null, eye, forward, scene, geometry, typography, preferredScale, fieldOfView);
     }
 
     FloatingMenuAnchorResolver.Anchor resolve(Player viewer, Location eye, Vector forward, MenuScene scene, SceneGeometry geometry,
-                                              double typography, double interfaceScale, FloatingMenuFieldOfView fieldOfView) {
+                                              double typography, double preferredScale, FloatingMenuFieldOfView fieldOfView) {
+        double interfaceScale = geometry.layoutScale();
         double searchScale = scene.spatialFrame() == FloatingMenuSpatialFrame.IN_FRONT
                 ? MenuViewportLayout.scale(interfaceScale) : interfaceScale;
         double range = MenuViewportLayout.distance(fieldOfView) + geometry.bounds().probes().stream()
@@ -135,32 +134,31 @@ public final class MenuPresentation {
                         + point.forward() * point.forward()) * searchScale).max().orElse(0) + 1;
         var space = new FloatingMenuWorldSpace(eye, MenuEntityObstacles.capture(viewer, eye,
                 Math.min(range, FloatingMenuWorldSpace.MAX_TRACE_DISTANCE)));
-        var placement = placement(scene, geometry, typography, interfaceScale, fieldOfView, false);
+        var placement = placement(scene, geometry, typography, preferredScale, fieldOfView, false);
         var fit = placement.solve(eye, forward, space);
         adoptReference(placement, fit);
         return fit.anchor().orElseThrow(MenuSpaceUnavailableException::new);
     }
 
     Placement placement(SceneGeometry geometry, FloatingMenuPreferences preferences, boolean free) {
-        return placement(geometry.definition(), geometry, preferences.typographyFactor(), preferences.layout().factor(),
-                preferences.fieldOfView(), free);
+        return placement(geometry.definition(), geometry, preferences.typographyFactor(), preferences.layout().factor(), preferences.fieldOfView(), free);
     }
 
-    private Placement placement(MenuScene scene, SceneGeometry geometry, double typography, double scale,
+    private Placement placement(MenuScene scene, SceneGeometry geometry, double typography, double preferredScale,
                                 FloatingMenuFieldOfView fov, boolean free) {
         var frame = scene.spatialFrame();
         var bounds = frame == FloatingMenuSpatialFrame.AROUND_VIEWER
                 ? FloatingMenuAnchorResolver.orbitalBounds(scene, geometry.poses(), geometry.sizes(), geometry.bounds().titlePose())
                 : geometry.bounds();
-        var retained = reference != null && reference.matches(scene, scale, typography, fov)
+        var retained = reference != null && reference.matches(scene, preferredScale, typography, fov)
                 && scene.anchorMode() != FloatingMenuAnchorMode.ADAPTIVE ? reference.reading() : null;
-        return new Placement(bounds, frame, scene.anchorMode(), scene.viewpoint(), scale, typography, fov, scene.readingFraming(fov), scene.loading(),
+        return new Placement(bounds, frame, scene.anchorMode(), scene.viewpoint(), geometry.layoutScale(), preferredScale, typography, fov, scene.readingFraming(fov), scene.loading(),
                 retained, free, free ? placedReading : null);
     }
 
     Placement refit(Placement placement) {
         if (reference == null || reference.reading().equals(placement.retained())) return placement;
-        return new Placement(placement.bounds(), placement.frame(), placement.mode(), placement.viewpoint(), placement.scale(), placement.typography(),
+        return new Placement(placement.bounds(), placement.frame(), placement.mode(), placement.viewpoint(), placement.layoutScale(), placement.preferredScale(), placement.typography(),
                 placement.fov(), placement.readingFraming(), placement.loading(), reference.reading(), placement.free(), placement.placed());
     }
 
@@ -173,7 +171,7 @@ public final class MenuPresentation {
     private void adoptReference(Placement placement, Fit fit) {
         if (placement.frame() == FloatingMenuSpatialFrame.AROUND_VIEWER) reference = null;
         else if (fit.anchor().isPresent() && fit.reading() != null) reference = new Reference(fit.reading(), placement.frame(), placement.mode(),
-                placement.scale(), placement.typography(), placement.fov());
+                placement.preferredScale(), placement.typography(), placement.fov());
     }
 
     record Fit(Optional<FloatingMenuAnchorResolver.Anchor> anchor, FloatingMenuAnchorResolver.ReadingFrame reading) {
@@ -181,11 +179,12 @@ public final class MenuPresentation {
     }
 
     record Placement(FloatingMenuAnchorResolver.SceneBounds bounds, FloatingMenuSpatialFrame frame,
-                     FloatingMenuAnchorMode mode, FloatingMenuViewpoint viewpoint, double scale, double typography, FloatingMenuFieldOfView fov,
+                     FloatingMenuAnchorMode mode, FloatingMenuViewpoint viewpoint, double layoutScale, double preferredScale, double typography, FloatingMenuFieldOfView fov,
                      FloatingMenuFraming readingFraming, boolean loading, FloatingMenuAnchorResolver.ReadingFrame retained, boolean free,
                      FloatingMenuAnchorResolver.ReadingFrame placed) {
         boolean sameTarget(Placement next) {
-            return next != null && frame == next.frame && mode == next.mode && viewpoint == next.viewpoint && scale == next.scale && typography == next.typography
+            return next != null && frame == next.frame && mode == next.mode && viewpoint == next.viewpoint && layoutScale == next.layoutScale
+                    && preferredScale == next.preferredScale && typography == next.typography
                     && fov.equals(next.fov) && readingFraming.equals(next.readingFraming) && loading == next.loading && free == next.free
                     && java.util.Objects.equals(placed, next.placed) && bounds.equals(next.bounds);
         }
@@ -196,7 +195,7 @@ public final class MenuPresentation {
             if (!searches()) return MenuSpaceRefits.Plan.bounded(region,
                     (space, factor) -> contract(eye, solve(eye, forward, space), factor), Fit::unavailable);
             boolean arc = frame == FloatingMenuSpatialFrame.FRONT_ARC;
-            var center = FloatingMenuAnchorResolver.centeredReference(eye, forward, bounds, scale, fov, readingFraming, arc);
+            var center = FloatingMenuAnchorResolver.centeredReference(eye, forward, bounds, layoutScale, fov, readingFraming, arc);
             var reading = loading ? null : initialReading(center, eye);
             var target = loading ? center : effectiveReading(reading).at(eye, forward);
             var first = FloatingMenuAnchorResolver.samplingBounds(center, bounds)
@@ -225,11 +224,11 @@ public final class MenuPresentation {
         BoundingBox samplingBounds(Vector forward) {
             var eye = new Location(null, 0, 0, 0);
             if (frame == FloatingMenuSpatialFrame.AROUND_VIEWER) {
-                var reading = new FloatingMenuAnchorResolver.ReadingFrame(scale, 0, 0, 0);
+                var reading = new FloatingMenuAnchorResolver.ReadingFrame(layoutScale, 0, 0, 0);
                 return FloatingMenuAnchorResolver.samplingBounds(reading.at(eye, forward), bounds);
             }
             if (searches())
-                return FloatingMenuAnchorResolver.searchBounds(bounds, fov, scale, forward, frame == FloatingMenuSpatialFrame.FRONT_ARC);
+                return FloatingMenuAnchorResolver.searchBounds(bounds, fov, layoutScale, forward, frame == FloatingMenuSpatialFrame.FRONT_ARC);
             return FloatingMenuAnchorResolver.samplingBounds(effectiveReading(retained).at(eye, forward), bounds);
         }
 
@@ -237,12 +236,12 @@ public final class MenuPresentation {
             var reading = retained;
             try {
                 if (frame == FloatingMenuSpatialFrame.AROUND_VIEWER)
-                    return new Fit(Optional.of(FloatingMenuAnchorResolver.aroundViewer(eye, forward, scale, bounds, space)), null);
+                    return new Fit(Optional.of(FloatingMenuAnchorResolver.aroundViewer(eye, forward, layoutScale, bounds, space)), null);
                 if (reading == null && free && placed != null) reading = placed;
                 if (reading == null) {
                     var anchor = frame == FloatingMenuSpatialFrame.FRONT_ARC
-                            ? FloatingMenuAnchorResolver.frontArcReference(eye, forward, scale, bounds, fov, space)
-                            : FloatingMenuAnchorResolver.reference(eye, forward, bounds, scale, fov, readingFraming, space);
+                            ? FloatingMenuAnchorResolver.frontArcReference(eye, forward, layoutScale, bounds, fov, space)
+                            : FloatingMenuAnchorResolver.reference(eye, forward, bounds, layoutScale, fov, readingFraming, space);
                     if (loading) return new Fit(Optional.of(FloatingMenuAnchorResolver.fit(eye, anchor, bounds, space)), null);
                     reading = initialReading(anchor, eye);
                 }
@@ -254,15 +253,22 @@ public final class MenuPresentation {
         }
 
         private FloatingMenuAnchorResolver.ReadingFrame initialReading(FloatingMenuAnchorResolver.Anchor anchor, Location eye) {
-            var reading = anchor.relativeTo(eye);
-            return frame != FloatingMenuSpatialFrame.IN_FRONT ? reading
-                    : new FloatingMenuAnchorResolver.ReadingFrame(MenuViewportLayout.scale(scale), reading.distance(),
-                    reading.verticalOffset(), reading.yawOffsetDegrees());
+            return anchor.relativeTo(eye).withScale(MenuViewportLayout.scale(preferredScale));
         }
 
         private FloatingMenuAnchorResolver.ReadingFrame effectiveReading(FloatingMenuAnchorResolver.ReadingFrame reading) {
-            if (free && placed != null) return placed;
-            return frame == FloatingMenuSpatialFrame.IN_FRONT && !free ? reading.fittedTo(bounds, readingFraming) : reading;
+            if (free && placed != null) reading = placed;
+            if (reading == null) return null;
+            // Keep the chosen position and requested size across reflows. The fit belongs to this page only.
+            var fitted = reading.withScale(Math.min(reading.spatialScale(), MenuViewportLayout.scale(layoutScale)));
+            return frame == FloatingMenuSpatialFrame.IN_FRONT && !free ? fitted.fittedTo(bounds, readingFraming) : fitted;
+        }
+
+        private MenuReadingParameters readingParameters() {
+            var reading = effectiveReading(retained);
+            if (reading == null) return MenuReadingParameters.estimated(bounds, fov, layoutScale, readingFraming);
+            var eye = new Location(null, 0, 0, 0);
+            return MenuReadingParameters.from(eye, reading.at(eye, new Vector(0, 0, 1)), fov, layoutScale);
         }
     }
 }

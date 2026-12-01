@@ -63,9 +63,7 @@ dependencies {
     compileOnly('net.luckperms:api:5.5')
     compileOnly("net.quickwrite:fluent-builder:1.0.0")
     compileOnly("su.plo.voice.server:paper:2.1.13")
-    ['server', 'server-proxy-common', 'common'].each { module ->
-        testRuntimeOnly("su.plo.voice.api:${module}:2.1.13") { transitive = false }
-    }
+    testImplementation("su.plo.voice.api:server:2.1.13")
     compileOnly("dev.arbjerg:lavaplayer:2.2.7")
     compileOnly("com.github.SkriptLang:Skript:2.16.1")
     compileOnly("com.fastasyncworldedit:FastAsyncWorldEdit-Core:2.16.1")

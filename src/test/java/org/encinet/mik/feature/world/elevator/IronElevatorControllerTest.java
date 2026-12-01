@@ -554,6 +554,36 @@ class IronElevatorControllerTest {
     }
 
     @Test
+    void movingAndRefreshingOnTheSamePlatformKeepTheMountAndKnownFloorButtons() {
+        var test = new Harness(2);
+        test.controller.observe(test.player,test.location,false);
+        test.until(() -> test.snapshot != null,100);
+        var page = new org.encinet.mik.shared.menu.FloatingMenuPage(0,3,3);
+        test.controller.visibleFloors(test.player,test.snapshot.visit(),test.snapshot.catalog(),page);
+        test.until(() -> test.snapshot.available().size() == 3,10);
+        var original = test.snapshot;
+        int clears = test.panelClears;
+        test.clock.addAndGet(IronElevatorCatalog.CACHE_NANOS + 1);
+        test.location.add(.2,0,0);
+        test.controller.observe(test.player,test.location,false);
+        assertTrue(original.valid().test(test.player));
+        for (int tick = 0; tick < 60; tick++) {
+            test.location.add(tick % 2 == 0 ? .05 : -.05,0,0);
+            test.controller.observe(test.player,test.location,false);
+            test.tick();
+            assertTrue(test.snapshot.valid().test(test.player));
+            assertEquals(original.placement().surface(),test.snapshot.placement().surface());
+            assertEquals(original.available(),test.snapshot.available());
+            test.controller.visibleFloors(test.player,test.snapshot.visit(),test.snapshot.catalog(),page);
+        }
+        assertNotSame(original.catalog(),test.snapshot.catalog(),"The checks must span a real catalog refresh");
+        assertEquals(clears,test.panelClears);
+        test.location.add(5,0,0);
+        test.controller.observe(test.player,test.location,false);
+        assertFalse(test.snapshot.valid().test(test.player));
+    }
+
+    @Test
     void lostMountsClearOnlyThePanelAndDoNotDisableDirectionTravel() {
         var test = new Harness(1);
         test.controller.observe(test.player,test.location,false);

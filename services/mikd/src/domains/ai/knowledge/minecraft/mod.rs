@@ -41,15 +41,11 @@ const READ_CACHE_CAPACITY: usize = 64;
 
 pub(in crate::domains::ai) struct MinecraftWiki {
     api: Arc<Api>,
-    editions: HashMap<WikiEdition, EditionState>,
+    catalogs: HashMap<WikiEdition, Catalog>,
+    articles: Arc<Mutex<ArticleReads>>,
     refresh: tokio::sync::Mutex<()>,
     catalog_builder: CatalogBuilder,
     reads: Arc<Semaphore>,
-}
-
-struct EditionState {
-    catalog: Catalog,
-    articles: Arc<Mutex<ArticleReads>>,
 }
 
 type FetchArticle = BoxFuture<'static, Result<Arc<Article>, Arc<io::Error>>>;
@@ -59,16 +55,13 @@ struct ArticleReads {
     pending: HashMap<ReadKey, WeakShared<FetchArticle>>,
 }
 
-impl Default for EditionState {
+impl Default for ArticleReads {
     fn default() -> Self {
         Self {
-            catalog: Catalog::default(),
-            articles: Arc::new(Mutex::new(ArticleReads {
-                cache: LruCache::new(
-                    NonZeroUsize::new(READ_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN),
-                ),
-                pending: HashMap::new(),
-            })),
+            cache: LruCache::sparse(
+                NonZeroUsize::new(READ_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN),
+            ),
+            pending: HashMap::new(),
         }
     }
 }
@@ -92,6 +85,7 @@ impl ArticleRef {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct ReadKey {
+    edition: WikiEdition,
     id: u64,
     section: Option<String>,
 }
@@ -149,9 +143,10 @@ impl MinecraftWiki {
     pub(in crate::domains::ai) fn new(cache: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
             api: Arc::new(Api::new()?),
-            editions: WikiEdition::all()
-                .map(|edition| (edition, EditionState::default()))
+            catalogs: WikiEdition::all()
+                .map(|edition| (edition, Catalog::default()))
                 .collect(),
+            articles: Arc::default(),
             refresh: tokio::sync::Mutex::new(()),
             catalog_builder: CatalogBuilder::for_host(cache),
             reads: Arc::new(Semaphore::new(4)),
@@ -164,19 +159,23 @@ impl MinecraftWiki {
     }
 
     pub(in crate::domains::ai) async fn refresh_due(&self) {
-        // A second refresh trigger must not start another pool. Lookups never take this lock.
+        // Lookups can keep using the published catalogs throughout a refresh.
         let Ok(_refresh) = self.refresh.try_lock() else {
             return;
         };
+        if let Ok(mut reads) = self.articles.lock() {
+            reads
+                .cache
+                .retain(|_, cached| cached.fetched.elapsed() < CACHE_AGE);
+        }
         let downloads = &Semaphore::new(CATALOG_DOWNLOAD_CONCURRENCY);
         let refresh_concurrency = CATALOG_DOWNLOAD_CONCURRENCY + self.catalog_builder.parallelism();
         let priority = [WikiEdition::ENGLISH, WikiEdition::CHINESE];
         let remaining = WikiEdition::all().filter(|edition| !priority.contains(edition));
         stream::iter(priority.into_iter().chain(remaining))
             .for_each_concurrent(refresh_concurrency, |edition| async move {
-                if let Some(state) = self.editions.get(&edition)
-                    && let Err(error) = state
-                        .catalog
+                if let Some(catalog) = self.catalogs.get(&edition)
+                    && let Err(error) = catalog
                         .refresh(&self.api, edition, downloads, &self.catalog_builder)
                         .await
                 {
@@ -208,16 +207,16 @@ impl MinecraftWiki {
                     "Minecraft Wiki URL conflicts with the requested edition",
                 ));
             }
-            if let Some(state) = self.editions.get(&address.edition) {
-                let entries = state.catalog.exact(&address.title)?;
+            if let Some(catalog) = self.catalogs.get(&address.edition) {
+                let entries = catalog.exact(&address.title)?;
                 lookup.add(address.edition, entries, address.section.as_deref());
             }
             return Ok(lookup);
         }
 
         for edition in language.unwrap_or(preferred).fallbacks() {
-            if let Some(state) = self.editions.get(&edition) {
-                lookup.add(edition, state.catalog.search(query)?, None);
+            if let Some(catalog) = self.catalogs.get(&edition) {
+                lookup.add(edition, catalog.search(query)?, None);
             }
             if language.is_some() || !lookup.matches.is_empty() {
                 break;
@@ -234,17 +233,13 @@ impl MinecraftWiki {
         let target = article
             .target_for_read(section)
             .ok_or_else(|| invalid("invalid Minecraft Wiki section"))?;
-        let edition = target.edition;
-        let state = self
-            .editions
-            .get(&edition)
-            .ok_or_else(|| invalid("unknown Minecraft Wiki edition"))?;
         let key = ReadKey {
+            edition: target.edition,
             id: article.id,
             section: target.section,
         };
         let fetch = {
-            let mut reads = state
+            let mut reads = self
                 .articles
                 .lock()
                 .map_err(|_| malformed("Minecraft Wiki article cache unavailable"))?;
@@ -262,13 +257,8 @@ impl MinecraftWiki {
                     io::Error::new(io::ErrorKind::WouldBlock, "Minecraft Wiki readers are busy")
                 })?;
                 reads.pending.retain(|_, flight| flight.upgrade().is_some());
-                let flight = shared_read(
-                    self.api.clone(),
-                    state.articles.clone(),
-                    edition,
-                    key.clone(),
-                    permit,
-                );
+                let flight =
+                    shared_read(self.api.clone(), self.articles.clone(), key.clone(), permit);
                 if let Some(weak) = flight.downgrade() {
                     drop(reads.pending.insert(key, weak));
                 }
@@ -284,12 +274,11 @@ impl MinecraftWiki {
 fn shared_read(
     api: Arc<Api>,
     state: Arc<Mutex<ArticleReads>>,
-    edition: WikiEdition,
     key: ReadKey,
     permit: OwnedSemaphorePermit,
 ) -> Shared<FetchArticle> {
     async move {
-        let fetched = fetch_article(&api, edition, &key, permit).await;
+        let fetched = fetch_article(&api, &key, permit).await;
         if let Ok(mut reads) = state.lock() {
             drop(reads.pending.remove(&key));
             if let Ok(article) = &fetched
@@ -312,10 +301,10 @@ fn shared_read(
 
 async fn fetch_article(
     api: &Api,
-    edition: WikiEdition,
     key: &ReadKey,
     permit: OwnedSemaphorePermit,
 ) -> io::Result<Arc<Article>> {
+    let edition = key.edition;
     let page = api.resolve(edition, key.id).await?;
     let url = address::article(edition, &page.title, None)
         .ok_or_else(|| malformed("invalid canonical Minecraft Wiki article"))?;

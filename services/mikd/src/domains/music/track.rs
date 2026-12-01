@@ -13,7 +13,7 @@ pub(super) struct TrackId(pub Uuid);
 impl TrackId {
     pub fn parse(value: &str) -> io::Result<Self> {
         let uuid = Uuid::parse_str(value).map_err(|_| super::invalid("invalid track ID"))?;
-        if uuid.is_nil() || value != uuid.hyphenated().to_string() {
+        if uuid.is_nil() || value != uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) {
             return Err(super::invalid("noncanonical track ID"));
         }
         Ok(Self(uuid))
@@ -76,7 +76,6 @@ pub(super) fn status(
     }
 }
 
-#[derive(Clone)]
 pub(super) struct TrackRecord {
     pub key: TrackRef,
     pub provider: String,

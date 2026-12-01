@@ -30,16 +30,18 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.encinet.mik.feature.entertainment.music.application.MusicPlaybackController;
+import org.encinet.mik.feature.entertainment.music.application.MusicRooms;
 import org.encinet.mik.feature.entertainment.music.disc.MusicDiscKeys;
 import org.encinet.mik.feature.entertainment.music.device.JukeboxExperienceMode;
 import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService;
+import org.encinet.mik.feature.entertainment.music.jukebox.JukeboxPlaybackService.OutputLoss;
 import org.encinet.mik.feature.entertainment.music.jukebox.PlaybackOrigin;
 import org.encinet.mik.feature.entertainment.music.jukebox.VanillaRecordSilencer;
 import org.encinet.mik.feature.entertainment.music.ui.MusicWorkspace;
 
 /** Physical world events never masquerade as a nearby player's request. */
 public final class MusicDeviceListener implements Listener {
-    private final org.encinet.mik.feature.entertainment.music.application.MusicRooms rooms;
+    private final MusicRooms rooms;
     private final JavaPlugin plugin;
     private final MusicPlaybackController devices;
     private final JukeboxPlaybackService backend;
@@ -49,7 +51,7 @@ public final class MusicDeviceListener implements Listener {
     public MusicDeviceListener(JavaPlugin plugin, MusicPlaybackController devices,
             JukeboxPlaybackService backend, MusicWorkspace workspace, VanillaRecordSilencer silencer,
             BiPredicate<Player, Location> permission,
-            org.encinet.mik.feature.entertainment.music.application.MusicRooms rooms) {
+            MusicRooms rooms) {
         this.rooms = rooms;
         this.plugin = plugin;
         this.devices = devices;
@@ -124,19 +126,19 @@ public final class MusicDeviceListener implements Listener {
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void broken(BlockBreakEvent e) {
-        remove(e.getBlock(), true);
+        removed(e.getBlock());
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void burn(BlockBurnEvent e) {
-        remove(e.getBlock(), true);
+        removed(e.getBlock());
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void explode(BlockExplodeEvent e) {
-        e.blockList().forEach(b -> remove(b, true));
+        e.blockList().forEach(this::removed);
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void explode(EntityExplodeEvent e) {
-        e.blockList().forEach(b -> remove(b, true));
+        e.blockList().forEach(this::removed);
     }
     @EventHandler
     public void load(ChunkLoadEvent e) {
@@ -146,22 +148,20 @@ public final class MusicDeviceListener implements Listener {
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void unload(ChunkUnloadEvent e) {
-        for (BlockState b : e.getChunk().getTileEntities(false))
-            if (b instanceof Jukebox box)
-                remove(box.getBlock(), false);
+        unload(e.getChunk());
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void world(WorldUnloadEvent e) {
-        for (Chunk c : e.getWorld().getLoadedChunks())
-            for (BlockState b : c.getTileEntities(false))
-                if (b instanceof Jukebox box)
-                    remove(box.getBlock(), false);
+        for (Chunk chunk : e.getWorld().getLoadedChunks()) unload(chunk);
     }
-    private void remove(Block b, boolean destroyed) {
-        if (b.getType() == Material.JUKEBOX) {
-            rooms.unavailable(b.getLocation());
-            devices.unavailable(b.getLocation(), destroyed);
-        }
+    private void unload(Chunk chunk) {
+        backend.validateOutputs(chunk);
+        for (BlockState state : chunk.getTileEntities(false))
+            if (state instanceof Jukebox box) backend.invalidate(box, OutputLoss.UNLOADED);
+    }
+    private void removed(Block block) {
+        if (block.getType() == Material.JUKEBOX && block.getState() instanceof Jukebox box)
+            backend.invalidate(box, OutputLoss.REPLACED);
     }
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void move(InventoryMoveItemEvent e) {
@@ -184,7 +184,7 @@ public final class MusicDeviceListener implements Listener {
             if (!box.hasRecord()
                     && e.getItem().hasData(
                             io.papermc.paper.datacomponent.DataComponentTypes.JUKEBOX_PLAYABLE))
-                devices.unavailable(destination, false);
+                backend.invalidate(box, OutputLoss.RECORD_CHANGED);
         }
         Location source = e.getSource().getLocation();
         if (source != null && source.isChunkLoaded() && source.getBlock().getType() == Material.JUKEBOX)
@@ -231,7 +231,7 @@ public final class MusicDeviceListener implements Listener {
         if (slot < 0 || box.hasRecord())
             return;
         ItemStack original = source.getItem(slot).clone();
-        if (!custom) devices.unavailable(box.getLocation(), false);
+        if (!custom) backend.invalidate(box, OutputLoss.RECORD_CHANGED);
         if (custom)
             silencer.suppress(box.getBlock());
         boolean committed = false;

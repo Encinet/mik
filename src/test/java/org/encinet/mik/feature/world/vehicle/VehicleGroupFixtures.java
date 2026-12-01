@@ -53,6 +53,14 @@ final class VehicleGroupFixtures {
                 case "isVisible" -> visible;
                 case "getTransformation" -> transformation;
                 case "getBlock" -> block;
+                case "getItemDisplayTransform" -> org.bukkit.entity.ItemDisplay.ItemDisplayTransform.NONE;
+                case "getItemStack" -> {
+                    var item = org.mockito.Mockito.mock(org.bukkit.inventory.ItemStack.class);
+                    var material = org.mockito.Mockito.mock(org.bukkit.Material.class);
+                    org.mockito.Mockito.when(material.getKey()).thenReturn(org.bukkit.NamespacedKey.minecraft("stick"));
+                    org.mockito.Mockito.when(item.getType()).thenReturn(material);
+                    yield item;
+                }
                 case "getBillboard" -> Display.Billboard.FIXED;
                 case "getBrightness", "getBackgroundColor" -> null;
                 case "text" -> Component.text("Plate");

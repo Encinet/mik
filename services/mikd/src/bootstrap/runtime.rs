@@ -342,11 +342,13 @@ async fn run_music(
         slot.paper_ready.store(true, Ordering::Relaxed);
         serve_music(listener, music.clone(), stop.clone()).await
     };
-    if let Err(error) = playback.await {
-        eprintln!("mikd Paper music listener: {error}");
-    }
-    slot.paper_ready.store(false, Ordering::Relaxed);
-    stop.cancelled().await;
+    let listen = async {
+        if let Err(error) = playback.await {
+            eprintln!("mikd Paper music listener: {error}");
+        }
+        slot.paper_ready.store(false, Ordering::Relaxed);
+    };
+    tokio::join!(listen, music.maintain(&stop));
     // The write lock waits for admitted commands and excludes new ones before close.
     *slot.service.write().await = None;
     music.close().await

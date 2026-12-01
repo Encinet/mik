@@ -4,7 +4,8 @@ use super::super::track::valid_platform;
 use super::http;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Function, Object, Promise, function::Func,
+    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Exception, FromJs, Function, Object, Promise,
+    TypedArray, function::Func,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -605,26 +606,33 @@ fn request<'js>(
     let job = pending.start(id);
     let permit = limit.clone().try_acquire_owned();
     let client = client.clone();
+    let context = ctx.clone();
     Promise::wrap_future(ctx, async move {
         let result = match permit {
             Ok(_permit) => tokio::select! {
                 () = job.2.cancelled() => Err(io::Error::other("LX request cancelled")),
-                result = fetch(client, &url, &options) => result,
+                result = fetch(client, &url, options) => result,
             },
             Err(_) => Err(io::Error::other("too many simultaneous LX HTTP requests")),
         };
         drop(job);
-        result
-            .unwrap_or_else(|error| json!({"error": error.to_string()}))
-            .to_string()
+        let (metadata, bytes) =
+            result.map_err(|error| Exception::throw_message(&context, &error.to_string()))?;
+        let response = Object::from_js(&context, context.json_parse(metadata)?)?;
+        response.set("raw", TypedArray::new(context, bytes)?)?;
+        Ok::<_, rquickjs::Error>(response)
     })
 }
 
-async fn fetch(client: reqwest::Client, url: &str, options: &str) -> io::Result<Value> {
+fn build_request(
+    client: &reqwest::Client,
+    url: &str,
+    options: &str,
+) -> io::Result<reqwest::RequestBuilder> {
     if options.len() > 6 * 1024 * 1024 {
         return Err(io::Error::other("LX request options exceed size limit"));
     }
-    let options: Value = serde_json::from_str(options).map_err(io::Error::other)?;
+    let mut options: Value = serde_json::from_str(options).map_err(io::Error::other)?;
     let method = options["method"]
         .as_str()
         .unwrap_or("GET")
@@ -643,13 +651,13 @@ async fn fetch(client: reqwest::Client, url: &str, options: &str) -> io::Result<
         }
     }
     if !options["body"].is_null() {
-        let body = &options["body"];
+        let body = options["body"].take();
         let bytes = if let Some(value) = body["__mikBytesBase64"].as_str() {
             STANDARD.decode(value).map_err(io::Error::other)?
+        } else if let Value::String(text) = body {
+            text.into_bytes()
         } else {
-            scalar(body)
-                .unwrap_or_else(|| body.to_string())
-                .into_bytes()
+            body.to_string().into_bytes()
         };
         if bytes.len() > host_functions::MAX_BYTES {
             return Err(io::Error::other("LX request body exceeds size limit"));
@@ -682,6 +690,16 @@ async fn fetch(client: reqwest::Client, url: &str, options: &str) -> io::Result<
             });
         request = request.multipart(form);
     }
+    Ok(request)
+}
+
+async fn fetch(
+    client: reqwest::Client,
+    url: &str,
+    options: String,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let request = build_request(&client, url, &options)?;
+    drop(options);
     let response = http::send(request).await?;
     let status = response.status();
     let headers = response
@@ -697,9 +715,10 @@ async fn fetch(client: reqwest::Client, url: &str, options: &str) -> io::Result<
     let bytes = http::body(response, host_functions::MAX_BYTES).await?;
     let body = serde_json::from_slice::<Value>(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-    Ok(
-        json!({"statusCode": status.as_u16(), "statusMessage": status.canonical_reason(), "headers": headers, "bytes": bytes.len(), "raw": STANDARD.encode(&bytes), "body": body}),
-    )
+    let mut metadata = json!({"statusCode": status.as_u16(), "statusMessage": status.canonical_reason(), "bytes": bytes.len()});
+    metadata["headers"] = Value::Object(headers);
+    metadata["body"] = body;
+    Ok((serde_json::to_vec(&metadata)?, bytes))
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -715,11 +734,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn empty_action_errors_report_only_the_current_http_response_codes() {
+    async fn http_responses_preserve_raw_bytes_and_report_only_current_response_codes() {
         use axum::{Json, Router, http::StatusCode, routing::get};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let routes = Router::new()
+            .route("/binary", get(|| async { vec![0, 128, 255] }))
             .route(
                 "/json",
                 get(|| async { Json(json!({"code": 403, "data": "private response data"})) }),
@@ -734,8 +754,12 @@ mod tests {
             on(EVENT_NAMES.request, ({ info }) => {
                 if (info === 'script') throw new Error();
                 return new Promise((resolve, reject) => {
-                    request('__BASE__/' + info, {}, (error, response) => {
+                    request('__BASE__/' + info, {}, (error, response, body) => {
                         if (error) reject(error);
+                        else if (info === 'binary') resolve([
+                            response.raw instanceof Uint8Array, [...response.raw], response.bytes,
+                            body === response.body, body,
+                        ]);
                         else reject(new Error(response.body.msg));
                     });
                 });
@@ -752,6 +776,10 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            script.call("demo", "musicUrl", "binary").await.unwrap(),
+            json!([true, [0, 128, 255], 3, true, "\u{0}��"])
+        );
         for (path, suffix) in [
             ("json", " (last response HTTP 200, body.code 403)"),
             ("text", " (last response HTTP 502)"),

@@ -286,9 +286,9 @@ impl Service {
             .map(|(_, failure)| failure.clone());
         if let Some((track, media)) = self.library.inspect(id)? {
             return Ok(TrackInspection {
-                id: track.track_id.clone(),
                 state: track.state().as_str_name().into(),
                 availability: Some(track.availability().as_str_name().into()),
+                id: track.track_id,
                 title: track.title,
                 artist: track.artist,
                 album: track.album,
@@ -309,10 +309,10 @@ impl Service {
         } else {
             None
         };
-        let track = row.display(&std::collections::BTreeSet::new());
+        let track = row.display(false);
         Ok(TrackInspection {
-            id: track.track_id.clone(),
             state: track.state().as_str_name().into(),
+            id: track.track_id,
             availability: None,
             title: track.title,
             artist: track.artist,

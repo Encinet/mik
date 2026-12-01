@@ -10,6 +10,7 @@ use mik_protocol::wire::{
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use uuid::Uuid;
 
 pub(super) struct MessageView<'a> {
@@ -104,7 +105,7 @@ pub(super) fn project(
                     hex::encode(Sha256::digest(key.map(String::as_str).join("\0")))
                 );
                 (
-                    id,
+                    Cow::Owned(id),
                     external_name(external),
                     json!({"kind":"social", "platformId": platform,
                     "platformName": social_platform_label(platform)}),
@@ -112,7 +113,7 @@ pub(super) fn project(
             } else {
                 let player = player?;
                 (
-                    player.id.clone(),
+                    Cow::Borrowed(player.id.as_str()),
                     player.name.as_str(),
                     json!({"kind": platform}),
                 )
@@ -203,7 +204,7 @@ fn body_parts(body: &ChatBody) -> (Value, Mentions) {
             continue;
         };
         let (text, link, mention) = match content {
-            Content::Text(run) => (run.text.clone(), None, None),
+            Content::Text(run) => (Cow::Borrowed(run.text.as_str()), None, None),
             Content::Reference(reference) => {
                 let Some(target) = &reference.target else {
                     continue;
@@ -218,9 +219,7 @@ fn body_parts(body: &ChatBody) -> (Value, Mentions) {
                 };
                 (label_text(&reference.runs), link, mention)
             }
-            Content::Description(description) => {
-                (description_label(description).into_owned(), None, None)
-            }
+            Content::Description(description) => (description_label(description), None, None),
         };
         let mut text_end = 0;
         for ch in text.chars() {
@@ -237,6 +236,11 @@ fn body_parts(body: &ChatBody) -> (Value, Mentions) {
             break;
         }
         let complete = text_end == text.len();
+        let text = if complete {
+            text
+        } else {
+            Cow::Borrowed(&text[..text_end])
+        };
         let mention = mention.filter(|_| complete);
         match mention {
             Some(ReferenceTarget::Audience(_)) => mentions.everyone = true,
@@ -252,12 +256,12 @@ fn body_parts(body: &ChatBody) -> (Value, Mentions) {
             && runs.len() + usize::from(!plain.is_empty()) < 255
         {
             if !plain.is_empty() {
-                runs.push(json!({"text":std::mem::take(&mut plain)}));
+                runs.push(text_run(std::mem::take(&mut plain)));
             }
-            let mut run = json!({"text": &text[..text_end]});
+            let mut run = text_run(text.into_owned());
             if let Some(link) = link {
                 href_bytes += link.len();
-                run["href"] = json!(link);
+                run["href"] = Value::String(link);
             }
             if mention.is_some() {
                 run["mention"] = json!(true);
@@ -267,17 +271,23 @@ fn body_parts(body: &ChatBody) -> (Value, Mentions) {
             }
             style_budget -= extra;
             runs.push(run);
+        } else if plain.is_empty() {
+            plain = text.into_owned();
         } else {
-            plain.push_str(&text[..text_end]);
+            plain.push_str(&text);
         }
-        if text_end < text.len() {
+        if !complete {
             break;
         }
     }
     if !plain.is_empty() {
-        runs.push(json!({"text":plain}));
+        runs.push(text_run(plain));
     }
     (Value::Array(runs), mentions)
+}
+
+fn text_run(text: String) -> Value {
+    Value::Object(Map::from_iter([("text".into(), Value::String(text))]))
 }
 
 fn projected_style(content: &Content) -> Map<String, Value> {

@@ -37,8 +37,7 @@ class VehicleDisplayGroupTest {
         root.attach(child);
         child.attach(nested);
         Location eye = root.location.clone().add(3.25, 0.25, 0);
-        Display picked = VehicleDisplayPicker.pick(eye, new Vector(0, 0, 1),
-                List.of(root.entity, child.entity, nested.entity), _ -> false);
+        Display picked = VehicleDisplayPicker.pick(eye, new Vector(0, 0, 1), List.of(root.entity, child.entity, nested.entity), _ -> false);
         assertSame(child.entity, picked);
         var group = VehicleDisplayGroup.inspect(picked, eye, _ -> false);
         assertEquals(root.id, group.root());
@@ -51,6 +50,11 @@ class VehicleDisplayGroupTest {
             var imported = VehicleModel.capture("axiom_group", kind, group.origin(), group.displays());
             assertEquals(kind, imported.kind());
             assertEquals(3, imported.parts().size());
+            assertTrue(imported.colliders().isEmpty());
+            if (kind == VehicleDefinition.Kind.MOTORCYCLE) {
+                assertEquals(2, imported.supports().size());
+                assertEquals(imported.supports().getFirst().coordinateX(), imported.supports().getLast().coordinateX());
+            }
             assertTrue(expectedRoot.equals(imported.parts().get(0).transform(), 1.0E-5f));
             assertTrue(expectedChild.equals(imported.parts().get(1).transform(), 1.0E-5f));
             assertTrue(expectedNested.equals(imported.parts().get(2).transform(), 1.0E-5f));

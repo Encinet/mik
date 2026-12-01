@@ -868,6 +868,10 @@ plot-member-removed = プロジェクトのメンバーを削除しました。
 plot-menu-access = メンバーと権限
 plot-menu-add-member = メンバーを追加
 plot-menu-atmosphere = 環境
+plot-menu-block-updates-allowed = ブロック更新：許可
+plot-menu-block-updates-disabled = ブロック更新：停止
+plot-menu-block-updates-hint = 感圧板、レッドストーン、液体の流れ、自然成長を止めます。
+plot-menu-block-updates-inherited = 親区画でブロック更新が停止されています。
 plot-menu-clear = 晴れ
 plot-menu-confirm-delete = { $arg0 } の登録を削除しますか？保護、メンバー権限、設定が削除され、元に戻せません。建物は残ります。
 plot-menu-confirm-subplot-transfer = { $arg0 } を { $arg1 } に譲渡しますか？親区画の所有者は管理権を保ちます。
@@ -1047,7 +1051,7 @@ vehicle-menu-label =
         [hide-preview] 3D プレビューを隠す
         [reload-hint] 全車両を停車・停止し、全員降りてください。下書きは保持されます。変更されたモデルは開き直してください。
         [pick-hint] 表示を狙って右クリックでグループ選択。スニーク右クリックで取消、30 秒で終了。
-        [spawn-hint] ワールド座標。初期値は前方 4 ブロック。生成時の水平視線方向を向きます。
+        [spawn-hint] 初期位置は前方4ブロックです。生成時に水平に向いている方向が進行方向になります。
         [zoom-in] 拡大
         [zoom-out] 縮小
         [frame] 目の前に再配置
@@ -1077,9 +1081,9 @@ vehicle-menu-label =
 
 vehicle-controls =
     { $arg0 ->
-        [CAR] 前進キーで加速、後退キーでブレーキ、左右移動キーで操舵、ジャンプキーで手ブレーキ。手動モードではホイールで変速し、持ち替えキーで変速モードを切り替えます。
-        [BOAT] 前後移動キーまたはホイールで推進力を調整し、左右移動キーで操舵します。持ち替えキーで安定補助を切り替えます。
-       *[PLANE] 前後移動キーで機首の上下、左右移動キーで旋回と傾き、ホイールで推力を調整します。地上ではジャンプキーでブレーキ、持ち替えキーで安定補助を切り替えます。
+        [ROAD] 前進キーで加速、後退キーでブレーキ、左右移動キーで操舵、ジャンプキーで手ブレーキ。手動モードではホイールで変速し、持ち替えキーで変速モードを切り替えます。
+        [WATER] 前後移動キーまたはホイールで推進力を調整し、左右移動キーで操舵します。持ち替えキーで安定補助を切り替えます。
+       *[FLIGHT] 前後移動キーで機首の上下、左右移動キーで旋回と傾き、ホイールで推力を調整します。地上ではジャンプキーでブレーキ、持ち替えキーで安定補助を切り替えます。
     }
     メニューを閉じるとホイールと持ち替えのショートカットが使えます。スニークキーで降ります。
 vehicle-dash-assisted = 安定化アシスト
@@ -1127,12 +1131,13 @@ vehicle-group-limit = 読み込み上限は表示エンティティ128体、グ�
 vehicle-group-not-found = 表示グループが見つかりません。グループを選ぶか、ブロック・アイテム表示に照準を合わせるか、エンティティのUUIDを指定してください。
 vehicle-group-selected = 選択グループ：{ $arg0 }体の表示エンティティ · ルート { $arg1 }
 vehicle-hud-boat = { $arg0 } kn · 推力 { $arg1 }% · 方位 { $arg2 }°
-vehicle-hud-car = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
+vehicle-hud-road = { $arg0 } km/h  ·  { $arg1 }  ·  { $arg2 } RPM · { $arg3 }
 vehicle-hud-plane = { $arg0 } km/h · 高度 { $arg1 } m · 垂直速度 { $arg2 } m/s · スロットル { $arg3 }% · { $arg4 }
 vehicle-hud-status = 燃料 { $arg0 }% · 状態 { $arg1 }% · { $arg2 }
 vehicle-model-center = 重心
 vehicle-model-choice = { $arg0 ->
     [CAR] 自動車
+    [MOTORCYCLE] オートバイ
     [BOAT] 動力船
     [PLANE] 固定翼機
     [BODY] 車体
@@ -1165,6 +1170,7 @@ vehicle-model-field = { $arg0 ->
     [maximum-speed] 最高速度（km/h）
     [support-length] 接地判定の長さ（m）
     [grip] グリップ
+    [maximum-lean] 旋回時の最大傾斜角（°）
     [center-of-mass] 重心
     [inertia] 各軸の慣性モーメント
     [engine-torque] 最大トルク
@@ -1195,21 +1201,53 @@ vehicle-model-field = { $arg0 ->
     [x] X
     [y] Y
     [z] Z
+    [pitch] ピッチ
+    [yaw] ヨー
+    [roll] ロール
     [size-x] 全幅 X（m）
     [size-y] 全高 Y（m）
     [size-z] 全長 Z（m）
    *[other] { $arg0 }
     }
 vehicle-model-field-range = 入力範囲：0 < 値 ≤ { $arg0 }
-vehicle-model-front = 前方（+Z）
+vehicle-model-front = 進行方向を設定
 vehicle-model-front-choice = { $arg0 ->
-    [negative-x] 現在の −X 側
-    [back] 現在の後方（−Z）
-    [positive-x] 現在の +X 側
-    [look] 水平の視線方向を使う（90°単位）
-   *[other] この側を前方にする
+    [left] 左側を正面にする
+    [right] 右側を正面にする
+    [back] 後ろ側を正面にする
+   *[look] 視線で正面を選ぶ
     }
-vehicle-model-front-hint = 3D の矢印で前方を選びます。車体はその場に留まり、座席・出口・物理点の座標をまとめて変換します。90°単位で変更でき、元に戻せます。
+vehicle-model-front-hint = 青い矢印が進行方向です。矢印の向きに沿って左右を判断し、新しい正面を選びます。車体の位置はそのままです。
+vehicle-model-front-look-hint = 進みたい方向を向いて右クリックすると、最も近い側が正面になります。スニークしながら右クリックでキャンセルします。
+vehicle-model-driving-direction = ↑ 進行方向
+vehicle-model-rotation = 車体全体を回転
+vehicle-model-rotation-hint = 青い進行方向の矢印に合わせて車体と座席の向きを調整します。ピッチ、ヨー、ロールを少しずつ変えるか、角度を直接入力できます。
+vehicle-model-rotation-turn = { $arg0 ->
+    [nose-down] 車首を { $arg1 }° 下げる
+    [nose-up] 車首を { $arg1 }° 上げる
+    [bank-left] 左に { $arg1 }° 傾ける
+    [bank-right] 右に { $arg1 }° 傾ける
+    [left] 左へ { $arg1 }° 回転
+   *[right] 右へ { $arg1 }° 回転
+    }
+vehicle-model-lean-hint = 0～{ $arg0 }° で設定します。旋回時は速度に応じて車体が内側に傾きます。0° でこの傾きを無効にします。
+vehicle-model-nudge = { $arg0 ->
+    [right] 右へ { $arg1 }
+    [left] 左へ { $arg1 }
+    [down] 下へ { $arg1 }
+    [up] 上へ { $arg1 }
+    [back] 後ろへ { $arg1 }
+   *[forward] 前へ { $arg1 }
+    }
+vehicle-model-fit-seat = 座って微調整
+vehicle-model-fit-new = 同乗席を追加して試す
+vehicle-model-fit-hint = 移動キーで車体の前後左右に調整します。ジャンプで上げ、持ち替えで下げ、ホイールで移動量を変更します。右クリックで適用、スニークでキャンセルします。
+vehicle-model-fit-status = 移動量 { $arg0 } · X { $arg1 }  Y { $arg2 }  Z { $arg3 } · 右クリックで適用 · スニークでキャンセル
+vehicle-model-fit-blocked = 障害物があるか、調整できる範囲を超えています。
+vehicle-model-fit-unavailable = いったん降りて、乗車できる場所で試してください。
+vehicle-model-seats-full = 座席数が上限（{ $arg0 }）に達しています。
+vehicle-model-seat-name = 座席名
+vehicle-model-named-seat = { $arg2 } · { vehicle-model-marker }
 vehicle-model-handle = { $arg0 ->
     [ROTATE] { $arg1 } { $arg2 } { $arg3 }°
    *[other] { $arg1 } { $arg2 } { $arg3 }
@@ -1239,7 +1277,7 @@ vehicle-model-parameter-help = { $arg0 ->
     [fuel] 容量はゲーム内の燃料単位、消費量は毎秒の値です。
     [boat] 浮力は船に適用されます。他の種類の設定も保持します。
     [plane] 翼面積と揚力は飛行機に適用されます。他の種類の設定も保持します。
-    [power] 現在の種類の回転数とトルクを調整します。自動車用の変速設定も保持します。
+    [power] この乗り物のエンジン回転数とトルクを調整します。
    *[other] { $arg0 }
     }
 vehicle-model-property-help = { $arg0 ->
@@ -1258,7 +1296,8 @@ vehicle-model-add-here = 足元に支持点を追加
 vehicle-model-anchor = 目の前に再配置
 vehicle-model-animation = アニメーション
 vehicle-model-apply = 適用 / 確認
-vehicle-model-auto = 当たり判定を再計算
+vehicle-model-auto = 表示パーツの形状を使う
+vehicle-model-display-hull = 当たり判定は表示パーツに追従します。ボックスを追加すると手動設定に切り替わります。
 vehicle-model-block = ブロック
 vehicle-model-center-here = 重心を足元に設定
 vehicle-model-center-look = 重心を見ている面に設定
@@ -1289,8 +1328,8 @@ vehicle-model-panel = 編集パネルに戻る
 vehicle-model-editor-help = { $arg0 ->
    *[overview] 下から編集項目を選び、対象とツールを選択します。保存と取り消しは下部にあります。
     [parts] 表示するブロック、アイテム、テキストを管理します。部品を選んで内容や変形を編集します。
-    [seats] 座席を選び、乗車位置と降車位置を設定します。運転席は必ず1つ必要です。
-    [colliders] 衝突ボックスを選び、中心と全寸法を編集します。追加やモデル全体への自動調整もできます。
+    [seats] 座席を選んで試乗し、名前や降車位置を設定できます。助手席や後部座席も追加できます。
+    [colliders] 表示パーツの輪郭を確認できます。独自の当たり判定ボックスも追加できます。
     [supports] 接地点を選んで移動します。地面の支持や船の浮力計算に使われます。
     [parameters] パラメーターのグループを選び、項目をクリックして値を編集します。
     [tools] プレビューの調整、ワールド内の対象選択、下書きの検証ができます。破棄には確認が必要です。
@@ -1331,7 +1370,7 @@ vehicle-model-pick-hint = プレビューを開いてブロックまたはアイ
 vehicle-model-place-cancelled = 配置を取り消しました（時間切れ、編集状態の変化、または手動での取り消し）。
 vehicle-model-place-hint = 照準による配置は30秒間有効です。ブロックかプレビューを見て、メインハンドの右クリックで確定、スニーク＋右クリックで取り消します。
 vehicle-model-position = 位置 / 微調整
-vehicle-model-position-hint = ローカル座標：+Yは上、+Zは前です。ボタンはステップ単位で移動し、正確な値の入力は絶対位置を設定します。
+vehicle-model-position-hint = 前後左右は車体が基準です。ボタンを押すたびに設定した量だけ移動します。直接入力にはローカル座標 X・Y・Z を使用します。
 vehicle-model-preview = 自分専用プレビュー
 vehicle-model-preview-failed = プレビューを表示できません。下書きは保持されています：{ $arg0 }
 vehicle-model-preview-hint = プレビューを表示しました。モデルを直接選択・調整するには3D選択モードに入ってください。

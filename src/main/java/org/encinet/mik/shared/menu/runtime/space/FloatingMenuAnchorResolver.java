@@ -569,9 +569,13 @@ public final class FloatingMenuAnchorResolver {
 
     /** Eye-relative reading geometry survives content updates, movement and obstacle recovery. */
     public record ReadingFrame(double spatialScale, double distance, double verticalOffset, double yawOffsetDegrees) {
+        public ReadingFrame withScale(double scale) {
+            return spatialScale == scale ? this : new ReadingFrame(scale, distance, verticalOffset, yawOffsetDegrees);
+        }
+
         public ReadingFrame fittedTo(SceneBounds bounds, FloatingMenuFraming reading) {
             double fittedScale = bounds.readableScale(this, reading);
-            if (fittedScale > 1e-6) return new ReadingFrame(fittedScale, distance, verticalOffset, yawOffsetDegrees);
+            if (fittedScale > 1e-6) return withScale(fittedScale);
             return new ReadingFrame(Math.min(spatialScale, bounds.readableScale(distance, 0, reading)), distance, 0, yawOffsetDegrees);
         }
 
