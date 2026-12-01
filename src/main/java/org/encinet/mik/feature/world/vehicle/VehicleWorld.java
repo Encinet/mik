@@ -77,10 +77,11 @@ final class VehicleWorld implements VehiclePhysics.Environment {
     }
 
     boolean clear(VehicleBody body) {
-        List<LivingEntity> entities = livingEntities(body, VehicleVector.ZERO);
+        // Placement validation only considers static geometry: living entities are transient and
+        // must not block spawning or reloading a parked vehicle.
         for (VehicleDefinition.Collider collider : body.definition.colliders()) {
             VehicleCollision.Box box = VehicleCollision.Box.body(collider, body.origin(), body.orientation);
-            for (Obstacle obstacle : obstacles(box, VehicleVector.ZERO, entities)) {
+            for (Obstacle obstacle : obstacles(box, VehicleVector.ZERO, List.of())) {
                 VehicleCollision.Hit hit = VehicleCollision.sweep(box, VehicleVector.ZERO, obstacle.box());
                 if (hit != null && hit.penetration() > 0.02) return false;
             }

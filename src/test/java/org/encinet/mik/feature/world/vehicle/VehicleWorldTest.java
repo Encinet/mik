@@ -69,6 +69,14 @@ class VehicleWorldTest {
         assertTrue(environment.clear(clear));
     }
 
+    @Test void spawnClearanceIgnoresLivingEntities() {
+        TestWorld test = new TestWorld();
+        test.living(new BoundingBox(-7, 9, -2, -3, 12, 2));
+        VehicleBody body = VehicleFixtures.body(VehicleDefinition.Kind.CAR, new VehicleVector(-5, 10, 0));
+        assertTrue(new VehicleWorld(test.world, List.of(), _ -> true, (_, _) -> { }).clear(body),
+                "A creature standing where the vehicle spawns must not block placement");
+    }
+
     @Test void vehicleBroadPhaseIncludesWholeSweepAndRotatedExtents() {
         TestWorld test = new TestWorld();
         var wall = VehicleCollision.Box.axisAligned(new VehicleVector(20, 10, -4), new VehicleVector(20.1, 12, 4));

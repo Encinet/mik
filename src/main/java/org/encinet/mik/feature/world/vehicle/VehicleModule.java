@@ -569,7 +569,7 @@ public final class VehicleModule implements Listener {
 
     private void tick() {
         tick++;
-        if (tick % 20 == 0) impactDamageCooldowns.values().removeIf(last -> tick - last >= IMPACT_COOLDOWN_TICKS);
+        if (tick % IMPACT_COOLDOWN_TICKS == 0) impactDamageCooldowns.values().removeIf(last -> tick - last >= IMPACT_COOLDOWN_TICKS);
         modelEditor.tick();
         menu.tick();
         if (tick % 20 == 0) refreshGizmos();
