@@ -38,7 +38,7 @@ type Socket = WebSocketStream<TcpStream>;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;
 const PATH: &str = "/ws";
-const VERSION: &str = "2026-11-26-5";
+const VERSION: &str = "2026-12-03-3";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) async fn serve(
@@ -181,12 +181,14 @@ async fn authorize(
     origin: &str,
     session: &mut Registration<'_>,
 ) -> Result<crypto::Established> {
-    let (exchange, hello) = crypto::Exchange::begin(identity, origin, &session.id)?;
+    let (exchange, hello) = crypto::Exchange::begin(identity, origin)?;
     socket.send(Message::text(hello.to_string())).await?;
     let Some(Message::Binary(proof)) = socket.next().await.transpose()? else {
         return Err(invalid());
     };
-    let mut established = exchange.accept(&proof)?;
+    let (established, reply) = exchange.accept(&proof, &session.id)?;
+    // The browser can request a lease only after decrypting this connection's ID.
+    socket.send(Message::binary(reply)).await?;
     let lease = loop {
         let state = session.state.borrow_and_update().clone();
         match state {
@@ -207,9 +209,6 @@ async fn authorize(
     {
         return Err(invalid());
     }
-    socket
-        .send(Message::binary(std::mem::take(&mut established.enc)))
-        .await?;
     Ok(established)
 }
 

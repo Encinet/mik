@@ -130,7 +130,14 @@ function browser(playerUuid) {
 }
 const { session, online, events } = browser(OWNER);
 try {
-  for (const [path, protocol] of [['/chat', version], ['/ws', '2026-11-26-4'], ['/ws', undefined]]) {
+  for (const [path, protocol] of [
+    ['/chat', version],
+    ['/ws', '2026-11-26-5'],
+    ['/ws', '2026-12-03-1'],
+    ['/ws', '2026-12-03-2'],
+    ['/ws', [version, '2026-12-03-2']],
+    ['/ws', undefined],
+  ]) {
     const wrong = new WebSocket('wss://chat.mcmik.top' + path, protocol);
     const rejected = await new Promise(resolve => {
       wrong.onopen = () => resolve(false);

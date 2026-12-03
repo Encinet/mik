@@ -47,7 +47,8 @@ pub(super) struct Config {
 
 pub(super) struct WebChatConfig {
     pub(super) port: u16,
-    pub(super) key: PathBuf,
+    pub(super) p256_key: PathBuf,
+    pub(super) ml_dsa_key: PathBuf,
     pub(super) origin: String,
 }
 
@@ -129,7 +130,8 @@ impl Config {
         let ai = command.optional("AI assistant", ai_config(&launch))?;
         let web_chat = launch.web_chat.map(|port| WebChatConfig {
             port,
-            key: launch.state.join("web-chat.key"),
+            p256_key: launch.state.join("web-chat-p256.key"),
+            ml_dsa_key: launch.state.join("web-chat-ml-dsa.key"),
             origin: WEB_CHAT_ORIGIN.into(),
         });
         Ok((

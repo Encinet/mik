@@ -67,16 +67,8 @@ impl WebSocket {
                 format!("bind TCP port {}: {error}", config.port),
             )
         })?;
-        let key = config.key;
-        let identity = spawn_blocking(move || {
-            Identity::open(&key).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("signing key {}: {error}", key.display()),
-                )
-            })
-        })
-        .await??;
+        let identity =
+            spawn_blocking(move || Identity::open(&config.p256_key, &config.ml_dsa_key)).await??;
         let chat = WebChat::open(chat)?;
         eprintln!("mikd Web chat public key: {}", identity.public_key());
         Ok(Self {

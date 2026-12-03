@@ -574,7 +574,8 @@ mod tests {
         let root = directory.path();
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port().to_string();
-        let key = root.join("web-chat.key");
+        let p256_key = root.join("web-chat-p256.key");
+        let ml_dsa_key = root.join("web-chat-ml-dsa.key");
         let configured = |action| {
             let mut command = command(root, action);
             command.args([&port, "0"]);
@@ -589,7 +590,7 @@ mod tests {
         let status = daemon.status(root);
         assert_core_ready(&status);
         assert_eq!((status.web_api_port, status.web_chat_port), (0, 0));
-        assert!(!key.exists());
+        assert!(!p256_key.exists() && !ml_dsa_key.exists());
         let log = fs::read_to_string(root.join("daemon.log")).unwrap();
         assert!(log.contains("Web API unavailable"), "{log}");
         assert!(log.contains("WebSocket not started"), "{log}");
@@ -599,17 +600,18 @@ mod tests {
     async fn websocket_bind_and_key_failures_leave_http_and_ipc_online() {
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let client = http();
-        for (port, cause) in [
-            (occupied.local_addr().unwrap().port(), "bind TCP port"),
-            (0, "signing key"),
+        for (port, key_name) in [
+            (occupied.local_addr().unwrap().port(), None),
+            (0, Some("web-chat-p256.key")),
+            (0, Some("web-chat-ml-dsa.key")),
         ] {
             let directory = private_directory();
             let root = directory.path();
-            let key = root.join("web-chat.key");
+            let key = key_name.map(|name| root.join(name));
             let corrupt_key = b"invalid DER";
-            if port == 0 {
-                fs::write(&key, corrupt_key).unwrap();
-                fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+            if let Some(key) = &key {
+                fs::write(key, corrupt_key).unwrap();
+                fs::set_permissions(key, fs::Permissions::from_mode(0o600)).unwrap();
             }
             let mut daemon =
                 Daemon::start(root, command(root, "serve").arg("0").arg(port.to_string()));
@@ -617,14 +619,19 @@ mod tests {
             assert_core_ready(&status);
             assert!(status.web_api_port > 0);
             assert_eq!(status.web_chat_port, 0);
-            if port == 0 {
+            if let Some(key) = &key {
                 assert_eq!(fs::read(key).unwrap(), corrupt_key);
             } else {
-                assert!(!key.exists());
+                assert!(!root.join("web-chat-p256.key").exists());
+                assert!(!root.join("web-chat-ml-dsa.key").exists());
             }
             let log = fs::read_to_string(root.join("daemon.log")).unwrap();
+            let cause = key.as_ref().map_or_else(
+                || "bind TCP port".into(),
+                |key| format!("signing key {}", key.display()),
+            );
             assert!(
-                log.contains("WebSocket unavailable") && log.contains(cause),
+                log.contains("WebSocket unavailable") && log.contains(&cause),
                 "{log}"
             );
             let response = client

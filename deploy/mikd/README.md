@@ -110,7 +110,7 @@ MikData 通过受限链路访问私有 HTTP API `127.0.0.1:35353`。网页聊天
 ```
 
 1. 保留 `https://mcmik.top` 的网页 Origin 和代理转发的 `X-Forwarded-Proto: https`。将原有聊天域名配置为 Tunnel 的公开主机名。
-2. mikd 从 `/var/lib/mikd/web-chat.key` 读取现有签名私钥，首次启动时生成权限为 `0600` 的 PKCS#8 文件。备份并保留此文件。读取启动日志的 `mikd Web chat public key`，把公钥设为 MikWeb 构建变量 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY`。公网 TLS 证书由 Cloudflare 管理，mikd 的签名私钥独立保护聊天正文。
+2. mikd 首次启动新版聊天监听时生成 `/var/lib/mikd/web-chat-p256.key` 和 `/var/lib/mikd/web-chat-ml-dsa.key`，以权限 `0600` 保存两个 PKCS#8 私钥。备份这两个文件。启动日志 `mikd Web chat public key` 输出合并后的公钥，依次为 65 字节的 P-256 公钥与 1952 字节的 ML-DSA-65 公钥，再整体以无填充 Base64url 编码。将日志中的完整值设为 MikWeb 的构建变量 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY` 后重新构建。
 3. 配套更新 mikd 和 MikWeb。管理界面的 Web chat 应显示端口 35354；用已登录浏览器验证发言、历史补读和跨标签页退出。协议版本见[网页授权与传输](../../docs/chat.md#网页授权与传输)。
 
 mikd 需要出站 HTTPS 访问 `https://data.mcmik.top/chat/check` 核验租约。聊天页的同源 `/api/chat/session` 和 `/api/chat/connect` 由 CDN 重写给 MikData。
