@@ -7,6 +7,8 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.object.ObjectContents;
 import org.encinet.mik.feature.community.chat.model.ChatChannel;
 import org.encinet.mik.feature.community.chat.model.ChatSender;
 import org.encinet.mik.feature.community.chat.model.ChatContent;
@@ -42,6 +44,11 @@ public final class ChatMessageFormatter {
         }
     }
 
+    private static final String WEB_CHAT_URL = "https://mcmik.top/chat";
+    private static final Component PRIVATE_KEY_ICON = Component.object(ObjectContents.sprite(
+            Key.key("minecraft", "items"), Key.key("minecraft", "item/trial_key")));
+    private static final Component WEB_CHAT_LINK = Component.text(WEB_CHAT_URL, NamedTextColor.AQUA)
+            .decorate(TextDecoration.UNDERLINED).clickEvent(ClickEvent.openUrl(WEB_CHAT_URL));
     private static final int PRIVATE_IDENTITY_MAX_WIDTH = 240;
 
     private static final ZoneId CHAT_TIME_ZONE = ZoneId.of("Asia/Shanghai");
@@ -60,6 +67,14 @@ public final class ChatMessageFormatter {
         var content = message.content().localized(key -> localized(viewer, key));
         return message(message, presentation, viewer, render(content, presentation, viewer), repeatIdentifier,
                 original == null ? content.plainText() : original);
+    }
+
+    public Component encryptedPrivateNotice(ChatMessage message, Language viewer) {
+        return Component.text().append(PRIVATE_KEY_ICON).appendSpace()
+                .append(languageService.text(viewer, Message.CHAT_CONTENT_ENCRYPTED_PRIVATE, NamedTextColor.GOLD))
+                .appendSpace().append(Component.text(message.sender().minecraftName() + " → " + message.target().minecraftName(),
+                        NamedTextColor.WHITE))
+                .append(Component.text(" · ", NamedTextColor.WHITE)).append(WEB_CHAT_LINK).build();
     }
 
     private Component message(ChatMessage message, Presentation presentation, Language viewer,

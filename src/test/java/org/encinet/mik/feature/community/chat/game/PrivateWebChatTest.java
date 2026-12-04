@@ -4,7 +4,10 @@ import io.papermc.paper.chat.ChatRenderer;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.chat.SignedMessage;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.object.ObjectContents;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
@@ -21,6 +24,17 @@ import org.bukkit.scheduler.BukkitTask;
 import org.encinet.mik.feature.community.chat.ChatModule;
 import org.encinet.mik.feature.community.chat.bridge.PaperChatBridge;
 import org.encinet.mik.feature.community.chat.bridge.GamePrivateExchange;
+import org.encinet.mik.feature.community.chat.model.ChatChannel;
+import org.encinet.mik.feature.community.chat.model.ChatContent;
+import org.encinet.mik.feature.community.chat.model.ChatDelivery;
+import org.encinet.mik.feature.community.chat.model.ChatMentions;
+import org.encinet.mik.feature.community.chat.model.ChatMessage;
+import org.encinet.mik.feature.community.chat.model.ChatMessageId;
+import org.encinet.mik.feature.community.chat.model.ChatNode;
+import org.encinet.mik.feature.community.chat.model.ChatOrigin;
+import org.encinet.mik.feature.community.chat.model.ChatPlaceholder;
+import org.encinet.mik.feature.community.chat.model.ChatSender;
+import org.encinet.mik.feature.community.chat.model.ChatStyle;
 import org.encinet.mik.feature.community.chat.settings.ChatDelayOption;
 import org.encinet.mik.feature.community.chat.settings.ChatSettingsStore;
 import org.encinet.mik.feature.player.guidance.TipTestScope;
@@ -37,13 +51,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -275,6 +292,47 @@ class PrivateWebChatTest {
         requests.getFirst().response().completeExceptionally(new RequestPort.NotSubmitted("daemon down"));
         assertEquals(1, lines.get(sender).size());
         assertEquals(1, lines.get(recipient).size());
+        verifyNoInteractions(console);
+    }
+
+    @Test void onlyTheRoutedEncryptedNoticeCarriesTheKeySprite() {
+        var recipient = player(recipientId, "Reader");
+        var bystander = player(UUID.randomUUID(), "Bystander");
+        directory.refresh();
+        var author = ChatSender.minecraft(sender.getUniqueId(), sender.getName());
+        var target = ChatSender.minecraft(recipientId, recipient.getName());
+        var noticeBody = new ChatContent(List.of(new ChatNode.Placeholder(ChatPlaceholder.ENCRYPTED_PRIVATE, ChatStyle.EMPTY)));
+        var notice = new ChatMessage(ChatMessageId.random(), ChatOrigin.Player.WEB, author, ChatChannel.PRIVATE,
+                target, Instant.now(), noticeBody);
+        var noMentions = new ChatMentions(Set.of(), false);
+
+        game.deliverRouted(new ChatDelivery(notice, Optional.empty(), noMentions, Map.of()));
+
+        var chatLine = ArgumentCaptor.forClass(Component.class);
+        verify(recipient).sendMessage(chatLine.capture());
+        var rendered = chatLine.getValue();
+        verify(sender).sendMessage(rendered);
+        var keyIcon = Component.object(ObjectContents.sprite(Key.key("minecraft:items"), Key.key("minecraft:item/trial_key")));
+        assertEquals(keyIcon, rendered.children().getFirst());
+        String officialUrl = "https://mcmik.top/chat";
+        String copiedText = plain(rendered).strip();
+        assertTrue(copiedText.endsWith(Message.CHAT_CONTENT_ENCRYPTED_PRIVATE.name() + " Writer → Reader · " + officialUrl));
+        var link = rendered.children().stream()
+                .filter(child -> plain(child).equals(officialUrl)).findFirst().orElseThrow();
+        assertEquals(ClickEvent.openUrl(officialUrl), link.clickEvent());
+
+        game.sendTemporaryPrivateCommand(sender, "Reader", copiedText);
+        var webText = new ChatMessage(ChatMessageId.random(), ChatOrigin.Player.WEB, author, ChatChannel.PRIVATE,
+                target, Instant.now(), ChatContent.plain(copiedText));
+        game.deliverRouted(new ChatDelivery(webText, Optional.empty(), noMentions,
+                Map.of(recipientId, directory.liveSession(recipientId))));
+        var deliveries = ArgumentCaptor.forClass(Component.class);
+        verify(recipient, times(3)).sendMessage(deliveries.capture());
+        for (var ordinary : deliveries.getAllValues().subList(1, 3)) {
+            assertTrue(plain(ordinary).endsWith(copiedText));
+            assertFalse(ordinary.contains(keyIcon, Component.EQUALS));
+        }
+        assertTrue(lines.get(bystander).isEmpty());
         verifyNoInteractions(console);
     }
 

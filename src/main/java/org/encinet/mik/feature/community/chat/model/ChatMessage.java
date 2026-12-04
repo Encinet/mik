@@ -39,6 +39,13 @@ public record ChatMessage(
 
     public UUID targetId() { return playerId(target); }
 
+    public boolean isEncryptedPrivateNotice() {
+        var nodes = content.nodes();
+        return origin == ChatOrigin.Player.WEB && channel == ChatChannel.PRIVATE
+                && nodes.size() == 1 && nodes.getFirst() instanceof ChatNode.Placeholder notice
+                && notice.kind() == ChatPlaceholder.ENCRYPTED_PRIVATE;
+    }
+
     public ChatMessage withContent(ChatContent body) {
         return new ChatMessage(id, origin, sender, channel, target, createdAt, body);
     }

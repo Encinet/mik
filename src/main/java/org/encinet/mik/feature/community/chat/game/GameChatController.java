@@ -36,7 +36,6 @@ import org.encinet.mik.feature.community.chat.model.ChatMessage;
 import org.encinet.mik.feature.community.chat.model.ChatMessageId;
 import org.encinet.mik.feature.community.chat.model.ChatNode;
 import org.encinet.mik.feature.community.chat.model.ChatOrigin;
-import org.encinet.mik.feature.community.chat.model.ChatPlaceholder;
 import org.encinet.mik.feature.community.chat.model.ChatPresence;
 import org.encinet.mik.feature.community.chat.model.ChatSender;
 import org.encinet.mik.feature.community.chat.model.ChatStyle;
@@ -498,6 +497,16 @@ public final class GameChatController implements Listener {
         var recipients = messages.routedRecipients(delivery);
         if (recipients == null) return;
         var message = delivery.message();
+        if (message.isEncryptedPrivateNotice()) {
+            for (Player viewer : recipients.players().values()) {
+                try {
+                    viewer.sendMessage(formatter.encryptedPrivateNotice(message, gamePresentation.viewerLanguage(viewer)));
+                } catch (RuntimeException failed) {
+                    plugin.getLogger().log(Level.WARNING, "Could not show encrypted private chat notice " + message.id().value(), failed);
+                }
+            }
+            return;
+        }
         display(message, gamePresentation.presentation(message, Map.of()), recipients, delivery.mentions(), null, null, null);
     }
 
@@ -513,12 +522,9 @@ public final class GameChatController implements Listener {
         var viewers = recipients.players().values();
         boolean consoleOutput = recipients.unrestricted() && message.channel() == ChatChannel.PUBLIC;
         if (viewers.isEmpty() && !consoleOutput) return;
-        boolean encryptedNotice = message.origin() == ChatOrigin.Player.WEB && message.channel() == ChatChannel.PRIVATE
-                && message.content().nodes().size() == 1 && message.content().nodes().getFirst() instanceof ChatNode.Placeholder label
-                && label.kind() == ChatPlaceholder.ENCRYPTED_PRIVATE;
-        if (!encryptedNotice) rememberPrivateConversation(message, recipients);
+        rememberPrivateConversation(message, recipients);
         String repeatText = original == null ? message.content().plainText() : original;
-        Key repeat = !encryptedNotice && recipients.unrestricted() && message.origin() instanceof ChatOrigin.Player
+        Key repeat = recipients.unrestricted() && message.origin() instanceof ChatOrigin.Player
                 && recordRepeat(message, repeatText)
                 ? repeatActionStore.register(repeatText, message.channel(), message.sender().minecraftId().orElseThrow(), message.targetId())
                 : null;

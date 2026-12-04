@@ -185,8 +185,7 @@ public final class ChatRecordCodec {
             if (!ids.getSender().isEmpty()) sessions.put(sender, ids.getSender());
             if (!ids.getTarget().isEmpty()) sessions.put(target.minecraftId().orElseThrow(), ids.getTarget());
         } else if (origin == ChatOrigin.Player.WEB && channel == ChatChannel.PRIVATE
-                && !(nodes.size() == 1 && nodes.getFirst() instanceof ChatNode.Placeholder notice
-                && notice.kind() == ChatPlaceholder.ENCRYPTED_PRIVATE)) {
+                && !message.isEncryptedPrivateNotice()) {
             throw new IllegalArgumentException("Missing game session binding");
         }
         return new ChatDelivery(message, visibility(entry), new ChatMentions(mentionedPlayers, false), sessions);
