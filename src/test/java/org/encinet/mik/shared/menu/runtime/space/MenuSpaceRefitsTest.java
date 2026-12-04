@@ -234,33 +234,6 @@ class MenuSpaceRefitsTest {
         }
     }
 
-    @Test void theCenteredSurveyEndsEarlyOrExpandsWithoutReadingItsCellsTwice() throws Exception {
-        var world = new FloatingMenuTestWorld();
-        var eye = new Location(world.world(), .5, 64.5, .5);
-        var full = new BoundingBox(-4, -1, -.1, 4, 1, 6);
-        var prefix = new BoundingBox(-1, -1, -.1, 1, 1, 2);
-        var viewer = UUID.randomUUID();
-        try (var refits = new MenuSpaceRefits()) {
-            var centered = await(refits, refits.request(viewer, eye, null, () -> new MenuSpaceRefits.Plan<>(full,
-                    _ -> fail("A successful probe must not search alternatives"), new MenuSpaceRefits.Probe<>(prefix, _ -> 1.0))), world);
-            int centeredReads = world.blockReads();
-            assertEquals(1.0, centered.value());
-            assertFalse(centered.evidence().clear(eye, full), "The fast path must not authorize unsampled space");
-
-            world.block(0, 64, 4, new BoundingBox(0, 0, 0, 1, 1, 1));
-            var ray = (java.util.function.Function<MenuCollisionSpace, Double>) space -> space.firstHit(ORIGIN, FORWARD, 5);
-            var expanded = await(refits, refits.request(viewer, eye, null, () -> new MenuSpaceRefits.Plan<>(full, ray,
-                    new MenuSpaceRefits.Probe<>(prefix, _ -> null))), world);
-            int expandedReads = world.blockReads() - centeredReads;
-            int beforeFull = world.blockReads();
-            var withoutProbe = await(refits, refits.request(viewer, eye, null, () -> new MenuSpaceRefits.Plan<>(full, ray)), world);
-            assertEquals(3.5, expanded.value(), 1e-9);
-            assertEquals(withoutProbe.value(), expanded.value());
-            assertEquals(world.blockReads() - beforeFull, expandedReads, "Expanding must not re-read the prefix");
-            assertTrue(centeredReads < expandedReads);
-        }
-    }
-
     private static MenuSpaceRefits.Key key() {
         return new MenuSpaceRefits.Key(UUID.randomUUID(), MenuSpaceRefits.Surface.ANCHOR);
     }

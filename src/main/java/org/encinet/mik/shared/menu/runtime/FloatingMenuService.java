@@ -1841,7 +1841,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
         var frame = workspaceFrame(session);
         double scale = session.spatialScale;
         session.presentation.retainWindowPlacement(new FloatingMenuAnchorResolver.Anchor(session.origin,session.forward,session.right,
-                scale,session.anchorDistance,0),session.anchorView);
+                scale,session.anchorDistance),session.anchorView);
         session.windowMove = new WindowMove(owner,session.workspace.page(owner),group.path(),session.layoutSnapshot,original,
                 group.transform().translation().subtract(original.translation()), frame, scale,
                 new MenuWindowDrag(viewFrame(player),new UiTransform(surface.center(),surface.rotation(),1), frame,scale,group.transform()));
@@ -3867,7 +3867,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
             if (mount != null || occluded) return;
             var player = Bukkit.getPlayer(playerId);
             if (player == null) return;
-            var anchor = new FloatingMenuAnchorResolver.Anchor(origin, forward, right, spatialScale, anchorDistance, 0);
+            var anchor = new FloatingMenuAnchorResolver.Anchor(origin, forward, right, spatialScale, anchorDistance);
             var eye = player.getEyeLocation();
             var evidence = freshGeometry();
             if (motionEvidence != evidence) {
@@ -3878,7 +3878,7 @@ public final class FloatingMenuService implements Listener, LanguageChangeListen
                 if (evidence == null) return false;
                 var detached = new FloatingMenuAnchorResolver.Anchor(new Location(null,
                         origin.getX() - eye.getX(), origin.getY() - eye.getY(), origin.getZ() - eye.getZ()),
-                        forward, right, spatialScale, anchorDistance, 0);
+                        forward, right, spatialScale, anchorDistance);
                 return evidence.clear(eye, FloatingMenuAnchorResolver.samplingBounds(detached, bounds));
             })) return;
             boolean changed = false;

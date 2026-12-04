@@ -142,7 +142,7 @@ class MenuEntityObstaclesTest {
     void contractionPreservesAngularSizeAndThePickingSurface() {
         var eye = new Location(null, 10, 20, 30);
         var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0.2, 2),
-                new Vector(0, 0, 1), RIGHT, 0.8, 2, 0);
+                new Vector(0, 0, 1), RIGHT, 0.8, 2);
         var fitted = anchor.contract(eye, 0.4);
         assertEquals(0.32, fitted.spatialScale(), 1.0E-9);
         assertEquals(0.8, fitted.distance(), 1.0E-9);
@@ -201,7 +201,7 @@ class MenuEntityObstaclesTest {
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
         var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 2),
-                new Vector(0, 0, 1), RIGHT, 1, 2, 0);
+                new Vector(0, 0, 1), RIGHT, 1, 2);
         var bounds = new FloatingMenuAnchorResolver.SceneBounds(List.of(FloatingMenuPoint.ORIGIN),
                 FloatingMenuFraming.COMFORTABLE, List.of(new FloatingMenuAnchorResolver.Surface(
                 FloatingMenuPose.at(FloatingMenuPoint.ORIGIN), new FloatingMenuSize(2, 2))));
@@ -236,7 +236,7 @@ class MenuEntityObstaclesTest {
         entities.add(display(BlockDisplay.class, location, new Transformation(new Vector3f(-0.1f, -0.1f, 0),
                 new Quaternionf(), new Vector3f(0.2f), new Quaternionf()), Display.Billboard.FIXED));
         var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 2),
-                new Vector(0, 0, 1), RIGHT, 1, 2, 0);
+                new Vector(0, 0, 1), RIGHT, 1, 2);
         var bounds = new FloatingMenuAnchorResolver.SceneBounds(List.of(FloatingMenuPoint.ORIGIN),
                 FloatingMenuFraming.COMFORTABLE, List.of(new FloatingMenuAnchorResolver.Surface(
                 FloatingMenuPose.at(FloatingMenuPoint.ORIGIN), new FloatingMenuSize(2, 2))));

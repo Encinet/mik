@@ -95,47 +95,27 @@ public final class MenuBlockCollisionSnapshot {
         private final Vector origin;
         private final BoundingBox region;
         private final boolean possible;
-        private final Cells full;
-        private Cells active;
-        private Cells sampledPrefix;
+        private final Cells cells;
         private final Map<Chunk, Boolean> chunks = new HashMap<>();
         private final List<BoundingBox> shapes = new ArrayList<>();
         private int blockX, blockY, blockZ;
         private boolean stale;
 
         public Survey(World world, Vector origin, BoundingBox relative) {
-            this(world, origin, relative, null);
-        }
-
-        Survey(World world, Vector origin, BoundingBox relative, BoundingBox prefix) {
             this.world = Objects.requireNonNull(world);
             this.origin = origin.clone();
             this.region = relative.clone().shift(origin);
             var sampled = region.clone().expand(SHAPE_PADDING);
             possible = withinBudget(sampled);
             int floor = world.getMinHeight(), ceiling = world.getMaxHeight();
-            full = Cells.of(sampled, floor, ceiling);
-            var first = prefix == null ? full : Cells.of(prefix.clone().shift(origin).expand(SHAPE_PADDING), floor, ceiling);
-            resetCursor(first.count() * 4 <= full.count() * 3 ? first : full);
+            cells = Cells.of(sampled, floor, ceiling);
+            blockX = cells.minX();
+            blockY = cells.minY();
+            blockZ = cells.minZ();
             if (region.getMinY() < floor) add(new BoundingBox(region.getMinX(), region.getMinY(), region.getMinZ(),
                     region.getMaxX(), floor, region.getMaxZ()));
             if (region.getMaxY() > ceiling) add(new BoundingBox(region.getMinX(), ceiling, region.getMinZ(),
                     region.getMaxX(), region.getMaxY(), region.getMaxZ()));
-        }
-
-        boolean partial() { return active != full; }
-
-        void expand() {
-            if (!partial() || !done() || stale) throw new IllegalStateException("Cannot expand an incomplete terrain survey");
-            sampledPrefix = active;
-            resetCursor(full);
-        }
-
-        private void resetCursor(Cells cells) {
-            active = cells;
-            blockX = cells.minX();
-            blockY = cells.minY();
-            blockZ = cells.minZ();
         }
 
         public int sample(MenuBlockCollisionSnapshot reads, int allowance, long deadline) {
@@ -143,11 +123,6 @@ public final class MenuBlockCollisionSnapshot {
             int sampled = 0;
             var loadedNow = new HashMap<Chunk, Boolean>();
             while (!done() && sampled < allowance && System.nanoTime() - deadline < 0) {
-                if (sampledPrefix != null && sampledPrefix.contains(blockX, blockY, blockZ)) {
-                    blockY = sampledPrefix.maxY();
-                    advance();
-                    continue;
-                }
                 var chunk = new Chunk(blockX >> 4, blockZ >> 4);
                 boolean loaded = loadedNow.computeIfAbsent(chunk, key -> world.isChunkLoaded(key.x(), key.z()));
                 Boolean previous = chunks.putIfAbsent(chunk, loaded);
@@ -170,13 +145,13 @@ public final class MenuBlockCollisionSnapshot {
         public boolean possible() { return possible; }
 
         private void advance() {
-            if (++blockY > active.maxY()) {
-                blockY = active.minY();
-                if (++blockZ > active.maxZ()) { blockZ = active.minZ(); blockX++; }
+            if (++blockY > cells.maxY()) {
+                blockY = cells.minY();
+                if (++blockZ > cells.maxZ()) { blockZ = cells.minZ(); blockX++; }
             }
         }
 
-        public boolean done() { return !possible || stale || active.minY() > active.maxY() || blockX > active.maxX(); }
+        public boolean done() { return !possible || stale || cells.minY() > cells.maxY() || blockX > cells.maxX(); }
 
         public boolean current() {
             return !stale && chunks.entrySet().stream().allMatch(entry ->
@@ -202,14 +177,6 @@ public final class MenuBlockCollisionSnapshot {
                 return new Cells((int) Math.floor(sampled.getMinX()), Math.max(floor, (int) Math.floor(sampled.getMinY())),
                         (int) Math.floor(sampled.getMinZ()), (int) Math.floor(sampled.getMaxX()),
                         Math.min(ceiling - 1, (int) Math.floor(sampled.getMaxY())), (int) Math.floor(sampled.getMaxZ()));
-            }
-
-            private double count() {
-                return (maxX - (double) minX + 1) * Math.max(0, maxY - (double) minY + 1) * (maxZ - (double) minZ + 1);
-            }
-
-            private boolean contains(int x, int y, int z) {
-                return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
             }
         }
     }

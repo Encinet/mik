@@ -40,8 +40,6 @@ record MenuSpaceBudget(double factor, BoundingBox region) {
                 box.getMaxX() * factor, box.getMaxY() * factor, box.getMaxZ() * factor);
     }
 
-    BoundingBox scale(BoundingBox box) { return scaled(box, factor); }
-
     MenuCollisionSpace units(MenuCollisionSpace sampled) {
         if (factor == 1) return sampled;
         return new MenuCollisionSpace() {

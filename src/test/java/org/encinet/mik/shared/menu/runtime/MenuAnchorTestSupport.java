@@ -21,7 +21,7 @@ public final class MenuAnchorTestSupport {
 
     public static FloatingMenuAnchorResolver.Anchor front(Location eye, Vector forward, FloatingMenuAnchorResolver.SceneBounds bounds,
                                                    double scale, FloatingMenuFieldOfView fov) {
-        return FloatingMenuAnchorResolver.fit(eye, FloatingMenuAnchorResolver.reference(eye, forward, bounds, scale, fov), bounds);
+        return fit(eye, forward, bounds, scale, fov, false);
     }
 
     public static FloatingMenuAnchorResolver.Anchor arc(Location eye, Vector forward, double scale, FloatingMenuAnchorResolver.SceneBounds bounds) {
@@ -30,6 +30,12 @@ public final class MenuAnchorTestSupport {
 
     public static FloatingMenuAnchorResolver.Anchor arc(Location eye, Vector forward, double scale, FloatingMenuAnchorResolver.SceneBounds bounds,
                                                  FloatingMenuFieldOfView fov) {
-        return FloatingMenuAnchorResolver.fit(eye, FloatingMenuAnchorResolver.frontArcReference(eye, forward, scale, bounds, fov), bounds);
+        return fit(eye, forward, bounds, scale, fov, true);
+    }
+
+    private static FloatingMenuAnchorResolver.Anchor fit(Location eye, Vector forward, FloatingMenuAnchorResolver.SceneBounds bounds,
+                                                         double scale, FloatingMenuFieldOfView fov, boolean arc) {
+        var reading = FloatingMenuAnchorResolver.frontReading(bounds, scale, fov, fov.readingFraming(), arc);
+        return FloatingMenuAnchorResolver.fit(eye, reading.at(eye, forward), bounds);
     }
 }

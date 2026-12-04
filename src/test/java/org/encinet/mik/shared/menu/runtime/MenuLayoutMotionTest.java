@@ -118,7 +118,7 @@ class MenuLayoutMotionTest {
             double angle = path == MenuPoseTransition.Path.RING ? 5 : 45;
             var move = new MenuLayoutMotion.Move(FloatingMenuRing.pose(-angle / 360, 1, 3, 0),
                     FloatingMenuRing.pose(angle / 360, 1, 3, 0), new FloatingMenuSize(.2, .2), .04, path);
-            var anchor = new FloatingMenuAnchorResolver.Anchor(eye, new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 0, 0);
+            var anchor = new FloatingMenuAnchorResolver.Anchor(eye, new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 0);
             fixture.block(0, 64, 3, new BoundingBox(.01, .01, .01, .08, .08, .08));
             var space = new FloatingMenuWorldSpace(eye, List.of());
             assertEndpointClear(eye, anchor, move.from(), move, space);
@@ -129,7 +129,7 @@ class MenuLayoutMotionTest {
 
     @Test void aWideMotionEnvelopeSharesTheBoundedTerrainSamplingPolicy() {
         var fixture = new FloatingMenuTestWorld(); var eye = new Location(fixture.world(), 0, 64, 0);
-        var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 30), new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 30, 0);
+        var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 30), new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 30);
         var move = new MenuLayoutMotion.Move(FloatingMenuPose.at(new FloatingMenuPoint(-20, -20, 0)),
                 FloatingMenuPose.at(new FloatingMenuPoint(20, 20, 0)), new FloatingMenuSize(2, 2), .2, MenuPoseTransition.Path.LINEAR);
         assertFalse(new MenuLayoutMotion().permits(scene(), eye, anchor, 1, () -> List.of(move), _ -> new FloatingMenuWorldSpace(eye, List.of())));
@@ -166,7 +166,7 @@ class MenuLayoutMotionTest {
     }
 
     private static FloatingMenuAnchorResolver.Anchor anchor(Location eye) {
-        return new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 2), new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 2, 0);
+        return new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 2), new Vector(0, 0, 1), new Vector(-1, 0, 0), 1, 2);
     }
 
     private static void assertEndpointClear(Location eye, FloatingMenuAnchorResolver.Anchor anchor, FloatingMenuPose pose,

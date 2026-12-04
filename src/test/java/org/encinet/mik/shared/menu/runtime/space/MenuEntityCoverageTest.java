@@ -56,7 +56,7 @@ class MenuEntityCoverageTest {
         fixture.entity(entity);
         Player viewer = viewer(null);
         var anchor = new FloatingMenuAnchorResolver.Anchor(eye.clone().add(0, 0, 2),
-                new Vector(0, 0, 1), new Vector(1, 0, 0), 1, 2, 0);
+                new Vector(0, 0, 1), new Vector(1, 0, 0), 1, 2);
         var scene = new FloatingMenuAnchorResolver.SceneBounds(List.of(FloatingMenuPoint.ORIGIN),
                 FloatingMenuFraming.COMFORTABLE, List.of(new FloatingMenuAnchorResolver.Surface(
                 FloatingMenuPose.at(FloatingMenuPoint.ORIGIN), new FloatingMenuSize(2, 2))));

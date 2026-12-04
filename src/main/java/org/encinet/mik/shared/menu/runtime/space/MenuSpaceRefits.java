@@ -52,27 +52,15 @@ public final class MenuSpaceRefits implements AutoCloseable {
     private long sequence;
     private volatile long tick;
 
-    public record Plan<T>(BoundingBox region, Function<MenuCollisionSpace, T> solve, Probe<T> probe) {
-        public Plan(BoundingBox region, Function<MenuCollisionSpace, T> solve) {
-            this(region, solve, null);
-        }
-
+    public record Plan<T>(BoundingBox region, Function<MenuCollisionSpace, T> solve) {
         public static <T> Plan<T> bounded(BoundingBox nominal, BiFunction<MenuCollisionSpace, Double, T> solve,
                                           Supplier<T> unavailable) {
-            return bounded(nominal, solve, unavailable, null, null);
-        }
-
-        public static <T> Plan<T> bounded(BoundingBox nominal, BiFunction<MenuCollisionSpace, Double, T> solve,
-                                          Supplier<T> unavailable, BoundingBox first, BiFunction<MenuCollisionSpace, Double, T> tryFirst) {
             var budget = MenuSpaceBudget.forRegion(nominal);
             if (!budget.usable()) return new Plan<>(new BoundingBox(), _ -> unavailable.get());
-            var probe = first == null || !nominal.contains(first) ? null
-                    : new Probe<>(budget.scale(first), space -> tryFirst.apply(budget.units(space), budget.factor()));
-            return new Plan<>(budget.region(), space -> solve.apply(budget.units(space), budget.factor()), probe);
+            return new Plan<>(budget.region(), space -> solve.apply(budget.units(space), budget.factor()));
         }
     }
 
-    public record Probe<T>(BoundingBox region, Function<MenuCollisionSpace, T> solve) { }
     public enum Status { COMPLETE, STALE, OUTSIDE_BUDGET }
     public enum Priority { INTERACTIVE, VERIFY, PREVIEW }
     public enum Surface { ANCHOR, POPOVER }
@@ -142,7 +130,6 @@ public final class MenuSpaceRefits implements AutoCloseable {
         private Pose solvedPose;
         private BoundingBox coverage;
         private MenuBlockCollisionSnapshot.Survey survey;
-        private boolean probing;
         private Step<Indexed<T>> solving;
         private long terrainTick, modelTick;
         private Result<T> discarded;
@@ -244,19 +231,12 @@ public final class MenuSpaceRefits implements AutoCloseable {
             discard(ticket, Status.STALE, "solve_error");
             throw failure;
         }
-        if (ticket.probing && solved != null && solved.value() == null) {
-            ticket.survey.expand();
-            ticket.coverage = ticket.plan.region().clone();
-            ticket.solving = null;
-            ticket.probing = false;
-            return null;
-        }
         requests.remove(ticket.key, ticket);
         if (solved == null) {
             MenuTiming.finish(ticket.timing, "stale_pose_or_model", 0);
             return new Result<>(Status.STALE, null, null, ticket.initial);
         }
-        MenuTiming.finish(ticket.timing, ticket.probing ? "complete_centered" : "complete", 0);
+        MenuTiming.finish(ticket.timing, "complete", 0);
         return new Result<>(Status.COMPLETE, solved.value(), new Evidence(ticket.surveyEye, ticket.solvedPose.eye(), ticket.survey,
                 ticket.coverage, solved, ticket.terrainTick, ticket.modelTick), ticket.solvedPose);
     }
@@ -331,11 +311,7 @@ public final class MenuSpaceRefits implements AutoCloseable {
         } else {
             if (ticket.latest != null) ticket.coverage.expand(HORIZONTAL_RESERVE, VERTICAL_RESERVE, HORIZONTAL_RESERVE);
             ticket.surveyEye = eye;
-            var probe = ticket.latest == null ? ticket.plan.probe() : null;
-            var first = probe != null && ticket.coverage.contains(probe.region()) ? probe.region() : null;
-            ticket.survey = new MenuBlockCollisionSnapshot.Survey(eye.getWorld(), eye.toVector(), ticket.coverage, first);
-            ticket.probing = ticket.survey.partial();
-            if (ticket.probing) ticket.coverage = first.clone();
+            ticket.survey = new MenuBlockCollisionSnapshot.Survey(eye.getWorld(), eye.toVector(), ticket.coverage);
             ticket.terrainTick = tick;
         }
         return true;
@@ -369,7 +345,6 @@ public final class MenuSpaceRefits implements AutoCloseable {
         var cached = ticket.reuse != null && ticket.survey == ticket.reuse.survey ? ticket.reuse.indexed : null;
         var terrain = cached == null ? ticket.survey.finish() : List.<BoundingBox>of();
         var plan = ticket.plan;
-        var probe = ticket.probing ? plan.probe() : null;
         var planner = ticket.planner;
         var heading = pose.forward();
         boolean turned = heading != null && heading.distanceSquared(ticket.initial.forward()) > 1e-12;
@@ -379,17 +354,15 @@ public final class MenuSpaceRefits implements AutoCloseable {
         ticket.solving = submit(ticket, true, () -> {
             if (tick - sampledAt > MODEL_TICKS) return null;
             var adjusted = turned ? planner.apply(heading) : plan;
-            var region = probe == null ? adjusted.region() : probe.region();
-            if (!relativeCoverage.contains(region)) return null;
+            if (!relativeCoverage.contains(adjusted.region())) return null;
             var indexTiming = MenuTiming.start("index");
             MenuSpaceSnapshot index, combined;
             try {
                 index = cached == null ? new MenuSpaceSnapshot(coverage, terrain) : cached.terrain();
                 combined = sameOrigin && cached.models().equals(entities) ? cached.combined() : index.at(offset, entities);
             } finally { MenuTiming.finish(indexTiming); }
-            var solve = probe == null ? adjusted.solve() : probe.solve();
-            var solveTiming = MenuTiming.start(probe == null ? "solve" : "solve_centered");
-            try { return new Indexed<>(index, combined, entities, solve.apply(combined)); }
+            var solveTiming = MenuTiming.start("solve");
+            try { return new Indexed<>(index, combined, entities, adjusted.solve().apply(combined)); }
             finally { MenuTiming.finish(solveTiming); }
         });
     }

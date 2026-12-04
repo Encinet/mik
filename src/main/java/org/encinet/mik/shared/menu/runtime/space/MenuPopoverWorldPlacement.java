@@ -31,7 +31,7 @@ public final class MenuPopoverWorldPlacement {
         var relative = new MenuSurfaceAttachment.Placement(placement.center().subtract(eye), placement.rotation());
         var envelope = project(origin, relative, bounds, scale);
         if (!envelope.possible()) return new MenuSpaceRefits.Plan<>(new BoundingBox(-.01, -.01, -.01, .01, .01, .01), _ -> 0.0);
-        var anchor = new FloatingMenuAnchorResolver.Anchor(origin, new Vector(0, 0, -1), new Vector(1, 0, 0), 1, 0, 0);
+        var anchor = new FloatingMenuAnchorResolver.Anchor(origin, new Vector(0, 0, -1), new Vector(1, 0, 0), 1, 0);
         return MenuSpaceRefits.Plan.bounded(FloatingMenuAnchorResolver.samplingBounds(anchor, envelope.bounds()),
                 (space, factor) -> factor * envelope.fit(space), () -> 0.0);
     }
@@ -39,7 +39,7 @@ public final class MenuPopoverWorldPlacement {
     public static BoundingBox localEnvelope(FloatingMenuAnchorResolver.SceneBounds bounds) {
         var origin = new Location(null, 0, 0, 0);
         return FloatingMenuAnchorResolver.samplingBounds(new FloatingMenuAnchorResolver.Anchor(origin,
-                new Vector(0, 0, -1), new Vector(1, 0, 0), 1, 0, 0), bounds);
+                new Vector(0, 0, -1), new Vector(1, 0, 0), 1, 0), bounds);
     }
 
     public static boolean clear(MenuSpaceRefits.Evidence evidence, long tick, Location eye,

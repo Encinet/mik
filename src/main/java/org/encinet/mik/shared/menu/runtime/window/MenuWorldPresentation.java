@@ -44,7 +44,7 @@ public final class MenuWorldPresentation {
                 * Math.max(nodeScale,decorationScale);
         Location origin = surface.position(0,0,(Math.max(0,-rear) + motion) * surface.scale());
         return new FloatingMenuAnchorResolver.Anchor(origin,new Vector(-normal.right(),-normal.up(),-normal.forward()),
-                new Vector(right.right(),right.up(),right.forward()),surface.scale(),surface.reach(),0);
+                new Vector(right.right(),right.up(),right.forward()),surface.scale(),surface.reach());
     }
 
     public static Optional<FloatingMenuSurfaceGeometry.Hit> hit(WorldMenuSurface surface, Location origin, UiSize content, Location eye) {

@@ -34,8 +34,6 @@ public final class FloatingMenuAnchorResolver {
     private static final double HORIZONTAL_PADDING = 0.55;
     private static final double VERTICAL_PADDING = 0.48;
     private static final double DEPTH_PADDING = 0.20;
-    private static final double YAW_PENALTY_PER_DEGREE = 0.015;
-    private static final double VERTICAL_PENALTY = 0.45;
     private static final double ORBIT_WALL_CLEARANCE = 0.12;
     private static final double ORBIT_WALL_CLEARANCE_FRACTION = 0.20;
     // Only guards against zero-sized entity metadata when the eye is inside a block.
@@ -43,102 +41,16 @@ public final class FloatingMenuAnchorResolver {
     private static final double DEGENERATE_ORBIT_SCALE = 0.001;
     static final double SURFACE_CLEARANCE = 0.08;
 
-    private static final List<Candidate> CANDIDATES = List.of(
-            new Candidate(0.0, 0.0),
-            new Candidate(0.0, 0.55),
-            new Candidate(0.0, -0.40),
-            new Candidate(-16.0, 0.0),
-            new Candidate(16.0, 0.0),
-            new Candidate(-28.0, 0.0),
-            new Candidate(28.0, 0.0),
-            new Candidate(-16.0, 0.40),
-            new Candidate(16.0, 0.40)
-    );
-
     private FloatingMenuAnchorResolver() {
     }
 
-    /** Selects the reading frame once; current content and world fitting do not own its lifetime. */
-    public static Anchor reference(Location eye, Vector requestedForward, SceneBounds bounds,
-                            double interfaceScale, FloatingMenuFieldOfView fieldOfView) {
-        return reference(eye, requestedForward, bounds, interfaceScale, fieldOfView, new FloatingMenuWorldSpace(eye.getWorld()));
-    }
-
-    public static Anchor reference(Location eye, Vector requestedForward, SceneBounds bounds,
-                            double interfaceScale, FloatingMenuFieldOfView fieldOfView, MenuCollisionSpace space) {
-        return reference(eye, requestedForward, bounds, interfaceScale, fieldOfView, fieldOfView.readingFraming(), space);
-    }
-
-    public static Anchor reference(Location eye, Vector requestedForward, SceneBounds bounds,
-                            double interfaceScale, FloatingMenuFieldOfView fieldOfView, FloatingMenuFraming reading,
-                            MenuCollisionSpace space) {
-        Objects.requireNonNull(eye, "eye");
-        Objects.requireNonNull(bounds, "bounds");
-        double preferredDistance = MenuViewportLayout.distance(fieldOfView);
-        if (!Double.isFinite(interfaceScale) || interfaceScale <= 0.0) {
-            throw new IllegalArgumentException("Interface scale must be positive and finite");
-        }
-        Anchor centered = centeredReference(eye, requestedForward, bounds, interfaceScale, fieldOfView, reading, false);
-        Vector baseline = centered.forward();
-        double centeredFactor = fitFactor(eye, centered.origin(), baseline, centered.right(), centered.spatialScale(), bounds, space);
-        if (centerDominates(centered, centeredFactor, false)) return centered;
-        Selection best = centeredFactor <= 1.0E-6 ? null : new Selection(centered, preferredDistance * centeredFactor);
-        var candidates = new ArrayList<>(CANDIDATES.subList(1, CANDIDATES.size()));
-        double nominalScale = centered.spatialScale();
-        // A complete page can extend below the eye or towards a ceiling. Fit its full height
-        // above the real floor (or below a ceiling) before contracting the whole page towards the eye.
-        for (int direction : new int[]{-1,1}) {
-            double edge = bounds.probes().stream().mapToDouble(point -> direction * point.up()).max().orElse(0);
-            if (edge <= 0) continue;
-            double hit = space.firstHit(eye,new Vector(0,direction,0), Math.min(preferredDistance, edge * nominalScale + SURFACE_CLEARANCE));
-            if (!Double.isFinite(hit)) continue;
-            double offset = -direction * Math.max(0,edge - Math.max(0,hit - SURFACE_CLEARANCE) / nominalScale);
-            if (Math.abs(offset) > 1e-6) candidates.add(new Candidate(0,offset));
-        }
-        for (Candidate candidate : candidates) {
-            if (best != null && ergonomicScore(candidate, preferredDistance) <= best.score()) continue;
-            Vector forward = rotateHorizontal(baseline, candidate.yawDegrees());
-            Vector right = new Vector(-forward.getZ(), 0.0, forward.getX());
-            Anchor reference = referenceCandidate(eye, bounds, interfaceScale, reading,
-                    preferredDistance, candidate, forward, right);
-            double factor = fitFactor(eye, reference.origin(), forward, right, reference.spatialScale(), bounds, space);
-            if (factor <= 1e-6) continue;
-            double distance = preferredDistance * factor;
-            Selection selection = new Selection(reference, ergonomicScore(candidate, distance));
-            if (best == null || selection.score() > best.score()) best = selection;
-        }
-        if (best == null) throw new MenuSpaceUnavailableException();
-        return best.reference();
-    }
-
-    public static Anchor centeredReference(Location eye, Vector heading, SceneBounds bounds, double interfaceScale,
-                                           FloatingMenuFieldOfView fov, FloatingMenuFraming reading, boolean arc) {
-        var forward = horizontalUnit(heading);
-        var right = new Vector(-forward.getZ(), 0, forward.getX());
-        if (!arc) return referenceCandidate(eye, bounds, interfaceScale, reading, MenuViewportLayout.distance(fov),
-                CANDIDATES.getFirst(), forward, right);
+    /** Nominal reading geometry is set by the scene and viewer before any world fitting. */
+    public static ReadingFrame frontReading(SceneBounds bounds, double interfaceScale, FloatingMenuFieldOfView fov,
+                                            FloatingMenuFraming reading, boolean arc) {
         double scale = MenuViewportLayout.scale(interfaceScale);
-        double distance = frontArcDepth(bounds, fov, scale) * scale;
-        return new Anchor(eye.clone().add(forward.clone().multiply(distance)), forward, right, scale, distance, 0);
-    }
-
-    public static boolean centerDominates(Anchor centered, double factor, boolean arc) {
-        return arc ? factor >= 1 - 1.0E-6 : centered.distance() * factor >= centered.distance() - 1.0E-6;
-    }
-
-    private static Anchor referenceCandidate(Location eye, SceneBounds bounds, double interfaceScale,
-                                              FloatingMenuFraming reading, double distance,
-                                              Candidate candidate, Vector forward, Vector right) {
-        double spatialScale = referenceScale(bounds,interfaceScale,reading,distance,candidate.verticalOffset());
-        Location origin = eye.clone().add(forward.clone().multiply(distance))
-                .add(0, candidate.verticalOffset() * spatialScale, 0);
-        return new Anchor(origin, forward, right, spatialScale, distance, candidate.yawDegrees());
-    }
-
-    private static double referenceScale(SceneBounds bounds, double interfaceScale, FloatingMenuFraming reading,
-                                         double distance, double verticalOffset) {
-        double maximum = bounds.readableScale(distance,verticalOffset,reading);
-        return Math.min(MenuViewportLayout.scale(interfaceScale), maximum);
+        if (arc) return new ReadingFrame(scale, frontArcDepth(bounds, fov, scale) * scale, 0);
+        double distance = MenuViewportLayout.distance(fov);
+        return new ReadingFrame(Math.min(scale, bounds.readableScale(distance, 0, reading)), distance, 0);
     }
 
     /** Uniform contraction preserves apparent size while bringing the complete scene before obstructions. */
@@ -150,41 +62,6 @@ public final class FloatingMenuAnchorResolver {
         double factor = fitFactor(eye, reference.origin(), reference.forward(), reference.right(), reference.spatialScale(), bounds, space);
         if (factor <= 1.0E-6) throw new MenuSpaceUnavailableException();
         return reference.contract(eye, factor);
-    }
-
-    public static Anchor frontArcReference(Location eye, Vector requestedForward, double interfaceScale, SceneBounds bounds,
-                                    FloatingMenuFieldOfView fieldOfView) {
-        return frontArcReference(eye, requestedForward, interfaceScale, bounds, fieldOfView,
-                new FloatingMenuWorldSpace(eye.getWorld()));
-    }
-
-    public static Anchor frontArcReference(Location eye, Vector requestedForward, double interfaceScale, SceneBounds bounds,
-                                    FloatingMenuFieldOfView fieldOfView, MenuCollisionSpace space) {
-        Objects.requireNonNull(eye, "eye");
-        Objects.requireNonNull(bounds, "bounds");
-        Objects.requireNonNull(fieldOfView, "fieldOfView");
-        if (!Double.isFinite(interfaceScale) || interfaceScale <= 0) {
-            throw new IllegalArgumentException("Invalid front-arc anchor");
-        }
-        double scale = MenuViewportLayout.scale(interfaceScale);
-        double depth = frontArcDepth(bounds, fieldOfView, scale);
-        Vector baseline = horizontalUnit(requestedForward);
-        Anchor best = null;
-        double bestScore = Double.NEGATIVE_INFINITY;
-        for (double yaw : new double[]{0, -16, 16, -28, 28}) {
-            if (1 - Math.abs(yaw) * 0.002 <= bestScore) continue;
-            Vector forward = rotateHorizontal(baseline, yaw);
-            Vector right = new Vector(-forward.getZ(), 0, forward.getX());
-            Location origin = eye.clone().add(forward.clone().multiply(depth * scale));
-            double factor = fitFactor(eye, origin, forward, right, scale, bounds, space);
-            double score = factor - Math.abs(yaw) * 0.002;
-            if (score > bestScore) {
-                bestScore = score;
-                best = new Anchor(origin, forward, right, scale, depth * scale, yaw);
-            }
-            if (yaw == 0 && centerDominates(best, factor, true)) break;
-        }
-        return Objects.requireNonNull(best);
     }
 
     private static double frontArcDepth(SceneBounds bounds, FloatingMenuFieldOfView fov, double scale) {
@@ -250,29 +127,6 @@ public final class FloatingMenuAnchorResolver {
                     panel.halfWidth(), panel.halfHeight(), panel.halfDepth()));
         }
         return region.expand(SURFACE_CLEARANCE + 1.0E-6);
-    }
-
-    public static BoundingBox searchBounds(SceneBounds bounds, FloatingMenuFieldOfView fov, double interfaceScale,
-                                    Vector heading, boolean arc) {
-        double scale = MenuViewportLayout.scale(interfaceScale);
-        double distance = MenuViewportLayout.distance(fov);
-        double depth = arc ? frontArcDepth(bounds, fov, scale) * scale : distance;
-        var eye = new Location(null, 0, 0, 0);
-        var region = new BoundingBox();
-        for (double yaw : new double[]{0, -16, 16, -28, 28}) {
-            var facing = new ReadingFrame(scale, depth, 0, yaw).at(eye, heading);
-            var base = samplingBounds(facing, bounds);
-            if (!arc) {
-                var margin = 2 * SURFACE_CLEARANCE + 1.0E-6;
-                base.union(BoundingBox.of(facing.origin(), margin, margin, margin));
-                var up = Math.max(.55 * scale, -base.getMinY());
-                var down = Math.max(.40 * scale, base.getMaxY());
-                base.resize(base.getMinX(), base.getMinY() - down, base.getMinZ(),
-                        base.getMaxX(), base.getMaxY() + up, base.getMaxZ());
-            }
-            region.union(base);
-        }
-        return region;
     }
 
     private static Vector localVector(FloatingMenuPoint point, Vector forward, Vector right) {
@@ -365,7 +219,7 @@ public final class FloatingMenuAnchorResolver {
         }
         fittedScale *= fitFactor(eye, eye, forward, right, fittedScale, bounds, space);
         if (fittedScale <= 1.0E-6) throw new MenuSpaceUnavailableException();
-        return new Anchor(eye, forward, right, fittedScale, 0.0, 0.0);
+        return new Anchor(eye, forward, right, fittedScale, 0.0);
     }
 
     public static SceneBounds measure(MenuScene definition,
@@ -519,12 +373,6 @@ public final class FloatingMenuAnchorResolver {
             }
     }
 
-    private static double ergonomicScore(Candidate candidate, double distance) {
-        return distance
-                - Math.abs(candidate.yawDegrees()) * YAW_PENALTY_PER_DEGREE
-                - Math.abs(candidate.verticalOffset()) * VERTICAL_PENALTY;
-    }
-
     private static Vector horizontalUnit(Vector direction) {
         Objects.requireNonNull(direction, "requestedForward");
         Vector horizontal = direction.clone().setY(0.0);
@@ -535,16 +383,8 @@ public final class FloatingMenuAnchorResolver {
         return horizontal.normalize();
     }
 
-    private static Vector rotateHorizontal(Vector direction, double degrees) {
-        double radians = Math.toRadians(degrees);
-        double cosine = Math.cos(radians);
-        double sine = Math.sin(radians);
-        return new Vector(direction.getX() * cosine - direction.getZ() * sine, 0.0,
-                direction.getX() * sine + direction.getZ() * cosine).normalize();
-    }
-
     public record Anchor(Location origin, Vector forward, Vector right,
-                  double spatialScale, double distance, double yawOffsetDegrees) {
+                         double spatialScale, double distance) {
         public Anchor {
             origin = Objects.requireNonNull(origin, "origin").clone();
             forward = Objects.requireNonNull(forward, "forward").clone();
@@ -559,31 +399,31 @@ public final class FloatingMenuAnchorResolver {
             if (!Double.isFinite(factor) || factor <= 0) throw new MenuSpaceUnavailableException();
             factor = Math.min(factor, 1);
             return new Anchor(eye.clone().add(origin.toVector().subtract(eye.toVector()).multiply(factor)),
-                    forward, right, spatialScale * factor, distance * factor, yawOffsetDegrees);
+                    forward, right, spatialScale * factor, distance * factor);
         }
 
         public ReadingFrame relativeTo(Location eye) {
-            return new ReadingFrame(spatialScale, distance, origin.getY() - eye.getY(), yawOffsetDegrees);
+            return new ReadingFrame(spatialScale, distance, origin.getY() - eye.getY());
         }
     }
 
     /** Eye-relative reading geometry survives content updates, movement and obstacle recovery. */
-    public record ReadingFrame(double spatialScale, double distance, double verticalOffset, double yawOffsetDegrees) {
+    public record ReadingFrame(double spatialScale, double distance, double verticalOffset) {
         public ReadingFrame withScale(double scale) {
-            return spatialScale == scale ? this : new ReadingFrame(scale, distance, verticalOffset, yawOffsetDegrees);
+            return spatialScale == scale ? this : new ReadingFrame(scale, distance, verticalOffset);
         }
 
         public ReadingFrame fittedTo(SceneBounds bounds, FloatingMenuFraming reading) {
             double fittedScale = bounds.readableScale(this, reading);
             if (fittedScale > 1e-6) return withScale(fittedScale);
-            return new ReadingFrame(Math.min(spatialScale, bounds.readableScale(distance, 0, reading)), distance, 0, yawOffsetDegrees);
+            return new ReadingFrame(Math.min(spatialScale, bounds.readableScale(distance, 0, reading)), distance, 0);
         }
 
         public Anchor at(Location eye, Vector requestedForward) {
-            Vector forward = rotateHorizontal(horizontalUnit(requestedForward), yawOffsetDegrees);
+            Vector forward = horizontalUnit(requestedForward);
             Vector right = new Vector(-forward.getZ(), 0, forward.getX());
             return new Anchor(eye.clone().add(forward.clone().multiply(distance)).add(0, verticalOffset, 0),
-                    forward, right, spatialScale, distance, yawOffsetDegrees);
+                    forward, right, spatialScale, distance);
         }
     }
 
@@ -772,11 +612,5 @@ public final class FloatingMenuAnchorResolver {
                     .toList(), titlePose.map(pose -> new FloatingMenuPose(new FloatingMenuPoint(pose.right() * factor, pose.up() * factor,
                             pose.forward() * factor), pose.yawDegrees(), pose.pitchDegrees(), pose.rollDegrees(), pose.scale())));
         }
-    }
-
-    private record Candidate(double yawDegrees, double verticalOffset) {
-    }
-
-    private record Selection(Anchor reference, double score) {
     }
 }

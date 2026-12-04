@@ -22,47 +22,49 @@ class MenuPresentationTest {
     // Bukkit locations hold weak world references; the test owns the world for its entire run.
     private final FloatingMenuTestWorld testWorld = new FloatingMenuTestWorld();
 
-    @Test void aCenteredProbeAndFullSearchAgreeInTheSameWorld() {
+    @Test void openingAndRefittingStayOnTheSameViewingRaysWhenTheSidesAreClear() {
         var preferences = FloatingMenuPreferences.DEFAULT.withFieldOfView(new FloatingMenuFieldOfView(73));
         var forward = new Vector(0, 0, 1);
         var cube = new BoundingBox(0, 0, 0, 1, 1, 1);
-        var frontal = scene(4, 240);
+        var frontal = MenuScene.screen("opening").withoutTitle().stableAnchor()
+                .content(Ui.button(Component.text("Open")).key("open").build()).build();
         for (var scene : List.of(frontal, frontal.toBuilder().frontArc().build())) {
             var view = new MenuPresentation();
             var geometry = view.measure(scene, preferences, false, (content, _) -> content);
-            var staged = view.placement(geometry, preferences, false).plan(forward);
-            assertNotNull(staged.probe());
+            var placement = view.placement(geometry, preferences, false);
+            var opening = placement.plan(forward);
             var world = new FloatingMenuTestWorld();
             var eye = new Location(world.world(), .5, 64.5, .5);
-            var open = staged.probe().solve().apply(capture(eye, staged.probe().region()));
-            assertNotNull(open, "An open scene should finish in the centered stage");
-            assertEquals(staged.solve().apply(capture(eye, staged.region())), open);
-            assertTrue(open.anchor().isPresent());
+            var open = solve(eye, opening);
+            var original = open.anchor().orElseThrow();
+            view.commitRefit(placement, open, eye);
 
-            world.block(0, 64, 2, cube);
-            assertTrue(matchingFits(eye, staged).anchor().isPresent());
+            world.block(0, 64, 2, new BoundingBox(.4, 0, 0, .6, 1, 1));
+            var obstructed = solve(eye, opening);
+            var refit = view.refit(placement).plan(forward);
+            assertEquals(obstructed, solve(eye, refit));
+            var contracted = obstructed.anchor().orElseThrow();
+            assertTrue(contracted.distance() < 1.5);
+            assertEquals(forward, contracted.forward());
+            assertVector(forward, contracted.origin().toVector().normalize(), "same viewing ray");
+            assertEquals(original.spatialScale() / original.distance(), contracted.spatialScale() / contracted.distance(), 1e-8);
 
-            for (int side = -3; side <= 3; side++) for (int height = 62; height <= 67; height++)
-                world.block(side, height, 2, cube);
-            var contracted = matchingFits(eye, staged).anchor().orElseThrow();
-            assertTrue(contracted.spatialScale() < open.anchor().orElseThrow().spatialScale());
+            world.block(0, 64, 2);
+            assertEquals(open, solve(eye, refit));
 
             world.loaded((_, chunkZ) -> chunkZ == 0);
             var boundary = eye.clone();
             boundary.setZ(15.5);
-            var atEdge = matchingFits(boundary, staged).anchor();
-            assertTrue(atEdge.isEmpty() || atEdge.orElseThrow().origin().getZ() < 16);
+            var atEdge = solve(boundary, opening).anchor();
+            assertTrue(atEdge.isEmpty() || atEdge.orElseThrow().distance() < .5);
 
             world.block(0, 64, 0, cube);
-            assertTrue(matchingFits(eye, staged).anchor().isEmpty());
+            assertTrue(solve(eye, opening).anchor().isEmpty());
         }
     }
 
-    private static MenuPresentation.Fit matchingFits(Location eye, MenuSpaceRefits.Plan<MenuPresentation.Fit> staged) {
-        var full = staged.solve().apply(capture(eye, staged.region()));
-        var probe = staged.probe().solve().apply(capture(eye, staged.probe().region()));
-        if (probe != null) assertEquals(full, probe);
-        return full;
+    private static MenuPresentation.Fit solve(Location eye, MenuSpaceRefits.Plan<MenuPresentation.Fit> plan) {
+        return plan.solve().apply(capture(eye, plan.region()));
     }
 
     @Test void switchingBetweenWideAndNarrowPagesKeepsTheCurrentReaderCentered() {
@@ -272,13 +274,10 @@ class MenuPresentationTest {
 
     @Test void fittingATallerPagePreservesTheChosenReadingPositionAndRestoresThePreferredSize() {
         var eye = new Location(testWorld.world(), .5, 64.5, 0);
-        testWorld.block(0,64,2,new BoundingBox(.45,0,0,.55,1,1));
         var view = new MenuPresentation();
         var page = MenuScene.screen("stable").stableAnchor().viewport(new UiSize(1200,1200));
         var compact = page.content(Ui.button(Component.text("Go")).key("go").build()).build();
         var opened = render(view, compact, eye, 1, 70, 1);
-        assertNotEquals(0, opened.anchor().yawOffsetDegrees());
-        testWorld.block(0,64,2);
         var tall = page.content(Ui.stack().size(new UiSize(100,1000)).child(compact.content()).build()).build();
         var resized = render(view, tall, eye, 1, 70, 1);
         assertTrue(resized.anchor().spatialScale() < opened.anchor().spatialScale());

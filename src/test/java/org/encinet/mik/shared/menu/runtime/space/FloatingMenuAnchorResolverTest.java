@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.function.ToDoubleFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.encinet.mik.shared.menu.ui.UiSceneTestSupport.entry;
@@ -196,41 +197,21 @@ class FloatingMenuAnchorResolverTest {
                 eye, new Vector(0, 0, 1), CENTER_ONLY);
 
         assertEquals(MenuViewportLayout.DEFAULT_DISTANCE, anchor.distance(), 0.0001);
-        assertEquals(0.0, anchor.yawOffsetDegrees(), 0.0001);
+        assertEquals(new Vector(0, 0, 1), anchor.forward());
         assertEquals(2.8, anchor.origin().getZ(), 0.0001);
         assertEquals(MenuViewportLayout.DEFAULT_DISTANCE / MenuViewportLayout.referenceDistance(FloatingMenuFieldOfView.DEFAULT,1),
                 anchor.spatialScale(), 0.0001);
     }
 
     @Test
-    void movesSidewaysWhenTheForwardSceneVolumeIsBlocked() {
-        World world = world(direction -> {
-            double horizontalAngle = Math.abs(Math.toDegrees(
-                    Math.atan2(direction.getX(), direction.getZ())));
-            return horizontalAngle < 8.0 ? 1.45 : Double.POSITIVE_INFINITY;
-        });
-        Location eye = new Location(world, 0, 64, 0);
-
-        FloatingMenuAnchorResolver.Anchor anchor = MenuAnchorTestSupport.front(
-                eye, new Vector(0, 0, 1), CENTER_ONLY);
-
-        assertEquals(MenuViewportLayout.DEFAULT_DISTANCE, anchor.distance(), 0.0001);
-        assertEquals(16.0, Math.abs(anchor.yawOffsetDegrees()), 0.0001);
-        assertTrue(Math.abs(anchor.origin().getX()) > 0.5);
-    }
-
-    @Test
-    void anUnavailableCenteredCandidateCannotOutrankASmallButValidSideCandidate() {
+    void anObstructedViewWithNoSafeDepthDoesNotRotateIntoClearSpace() {
         World world = world(direction -> {
             double angle = Math.abs(Math.toDegrees(Math.atan2(direction.getX(), direction.getZ())));
-            return angle < 8 ? 0 : .35;
+            return angle < 8 ? 0 : Double.POSITIVE_INFINITY;
         });
         Location eye = new Location(world,0,64,0);
-        var anchor = MenuAnchorTestSupport.front(eye,new Vector(0,0,1),CENTER_ONLY);
-        assertTrue(anchor.distance() > 0 && anchor.distance() < .35);
-        assertEquals(16,Math.abs(anchor.yawOffsetDegrees()),1e-6);
-        assertEquals(MenuViewportLayout.scale(1) / MenuViewportLayout.distance(FloatingMenuFieldOfView.DEFAULT),
-                anchor.spatialScale() / anchor.distance(),1e-8);
+        assertThrows(MenuSpaceUnavailableException.class,
+                () -> MenuAnchorTestSupport.front(eye, new Vector(0, 0, 1), CENTER_ONLY));
     }
 
     @Test
@@ -330,7 +311,7 @@ class FloatingMenuAnchorResolverTest {
                 new FloatingMenuPoint(-4, -3, .8), new FloatingMenuPoint(2, 5, 1.2)));
         for (int degrees : new int[]{30, 70, 110}) for (double vertical : new double[]{-.5, 0, .55}) {
             var fov = new org.encinet.mik.shared.menu.FloatingMenuFieldOfView(degrees);
-            var reference = new FloatingMenuAnchorResolver.ReadingFrame(1.1, 2.8, vertical, 16);
+            var reference = new FloatingMenuAnchorResolver.ReadingFrame(1.1, 2.8, vertical);
             var fitted = reference.fittedTo(bounds, fov.readingFraming()).at(eye, new Vector(0, 0, 1));
             assertEquals(reference.at(eye, new Vector(0, 0, 1)).origin(), fitted.origin());
             assertTrue(fitted.spatialScale() > 0 && fitted.spatialScale() < reference.spatialScale());

@@ -179,7 +179,7 @@ class MenuObstaclePlacementTest {
     }
 
     private static FloatingMenuAnchorResolver.Anchor anchor(Location eye, double x, double y, double z) {
-        return new FloatingMenuAnchorResolver.Anchor(eye.clone().add(x, y, z), FORWARD, RIGHT, 1, z, 0);
+        return new FloatingMenuAnchorResolver.Anchor(eye.clone().add(x, y, z), FORWARD, RIGHT, 1, z);
     }
 
     private static void assertClear(FloatingMenuTestWorld fixture, Location eye,

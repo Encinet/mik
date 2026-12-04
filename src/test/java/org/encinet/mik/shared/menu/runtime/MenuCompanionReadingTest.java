@@ -20,11 +20,11 @@ class MenuCompanionReadingTest {
     @Test void aManuallyPlacedWindowAndItsCompanionUseTheFittedPageScaleAtTheChosenPosition() {
         var world = new FloatingMenuTestWorld();
         var eye = new Location(world.world(), 0, 64, 0);
-        var forward = new Vector(0, 0, 1);
+        var forward = new Vector(0, 0, 1).rotateAroundY(Math.toRadians(15));
         var preferences = FloatingMenuPreferences.DEFAULT;
         var view = new MenuPresentation();
         var placed = new FloatingMenuAnchorResolver.ReadingFrame(MenuViewportLayout.scale(preferences.layout().factor()),
-                1.2, .1, 15).at(eye, forward);
+                1.2, .1).at(eye, forward);
         view.retainWindowPlacement(placed, eye);
         var popup = MenuPopover.attached(UiKey.named("source"), Component.text("Details"),
                 Ui.stack().size(new UiSize(180, 800)).build(), Component.text("Close"));
@@ -47,7 +47,7 @@ class MenuCompanionReadingTest {
     @Test void aSideSourceInAViewerCenteredSceneStillHasAUsableReadingBudget() {
         var world = new FloatingMenuTestWorld();
         var eye = new Location(world.world(), 0, 64, 0);
-        var anchor = new FloatingMenuAnchorResolver.Anchor(eye, new Vector(0, 0, 1), new Vector(1, 0, 0), 1, 0, 0);
+        var anchor = new FloatingMenuAnchorResolver.Anchor(eye, new Vector(0, 0, 1), new Vector(1, 0, 0), 1, 0);
         var source = FloatingMenuPose.oriented(new FloatingMenuPoint(3, 0, 0), 90, 0);
         var before = MenuReadingParameters.from(eye, anchor, FloatingMenuFieldOfView.DEFAULT,1).viewport(new UiSize(640, 2048), source);
         assertTrue(before.height() > 100);
