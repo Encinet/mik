@@ -23,6 +23,8 @@ jobs:
       - run: rustup show
       - run: python3 -m pip install -r tools/mikd/requirements.txt
       - run: python3 -m unittest discover -s tools/mikd -p 'test_*.py'
+      - run: python3 tools/i18n/audit.py
+      - run: python3 -m unittest discover -s tools/i18n -p 'test_*.py'
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
