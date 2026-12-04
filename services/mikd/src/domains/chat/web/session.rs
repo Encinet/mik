@@ -1,4 +1,5 @@
 mod game_copy;
+mod identity;
 mod notices;
 mod private;
 
@@ -17,6 +18,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
     net::IpAddr,
+    path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
 use subtle::ConstantTimeEq;
@@ -58,7 +60,8 @@ pub(crate) struct WebChat {
     pub(super) chat: Arc<ChatService>,
     game_bridge: Arc<crate::game::GameBridge>,
     control_token: Zeroizing<String>,
-    sessions: Mutex<Sessions>,
+    sessions: Arc<Mutex<Sessions>>,
+    identities: identity::Directory,
     admissions: Mutex<super::admission::Admissions>,
     pub(super) presence_changed: watch::Sender<()>,
     pub(super) renew_changed: Notify,
@@ -75,6 +78,7 @@ struct Sessions {
     roster: Arc<ChatWebRoster>,
     roster_valid_until: i64,
     chat_reads: HashMap<String, (tokio::time::Instant, u32)>,
+    identity_writes: HashMap<String, (tokio::time::Instant, u32)>,
 }
 
 struct Connection {
@@ -171,11 +175,12 @@ impl Drop for Registration<'_> {
         let Some(mut sessions) = self.owner.lock_sessions() else {
             return;
         };
-        if let Some(player) = sessions
-            .connections
-            .remove(&self.id)
-            .and_then(|connection| connection.confirmed)
+        if let Some(connection) = sessions.connections.remove(&self.id)
+            && let Some(player) = connection.confirmed
         {
+            if let Some(endpoint) = connection.private {
+                sessions.private_changed(&player.id, Some(&endpoint.id));
+            }
             sessions.roster_valid_until = 0;
             self.owner.presence_changed.send_replace(());
             if let Some(tabs) = sessions.confirmed_by_player.get_mut(&player.id) {
@@ -209,23 +214,26 @@ impl Sessions {
 }
 
 impl WebChat {
-    pub(crate) fn open(
+    pub(crate) async fn open(
         chat: Arc<ChatService>,
         game_bridge: Arc<crate::game::GameBridge>,
         control_token: Zeroizing<String>,
+        identities: &Path,
     ) -> io::Result<Arc<Self>> {
+        let identities = identity::Directory::open(identities).await?;
         let web = Arc::new(Self {
             chat,
             game_bridge,
             control_token,
+            identities,
             presence_changed: watch::channel(()).0,
             admissions: Mutex::default(),
             renew_changed: Notify::new(),
             departure_scheduled: Notify::new(),
-            sessions: Mutex::new(Sessions {
+            sessions: Arc::new(Mutex::new(Sessions {
                 roster: empty_web_roster(),
                 ..Sessions::default()
-            }),
+            })),
         });
         let source = Arc::downgrade(&web);
         let publisher = Arc::downgrade(&web);
@@ -314,7 +322,8 @@ impl WebChat {
         if let Some(mut sessions) = self.lock_sessions() {
             sessions.notices = PresenceNotices::default();
         }
-        result
+        let closed = self.identities.close().await;
+        result.and(closed)
     }
 
     pub(super) async fn announce_departures(&self) {
@@ -605,21 +614,8 @@ impl WebChat {
 
     // Each read already has a 120 KiB page limit. Tabs share the player's page allowance.
     pub(super) fn allow_read(&self, player: &str) -> bool {
-        let Some(mut sessions) = self.lock_sessions() else {
-            return false;
-        };
-        sessions
-            .chat_reads
-            .retain(|_, (start, _)| start.elapsed().as_secs() < 1);
-        let (_, pages) = sessions
-            .chat_reads
-            .entry(player.to_owned())
-            .or_insert_with(|| (tokio::time::Instant::now(), 0));
-        if *pages >= 8 {
-            return false;
-        }
-        *pages += 1;
-        true
+        self.lock_sessions()
+            .is_some_and(|mut sessions| request_slot(&mut sessions.chat_reads, player, 8))
     }
 
     pub(super) fn renewal_leases(&self, at: i64) -> Vec<(Arc<Lease>, i64)> {
@@ -703,6 +699,22 @@ impl WebChat {
         sessions.roster_valid_until = valid_until;
         sessions.roster.clone()
     }
+}
+
+fn request_slot(
+    players: &mut HashMap<String, (tokio::time::Instant, u32)>,
+    player: &str,
+    limit: u32,
+) -> bool {
+    players.retain(|_, (start, _)| start.elapsed().as_secs() < 1);
+    let (_, requests) = players
+        .entry(player.to_owned())
+        .or_insert_with(|| (tokio::time::Instant::now(), 0));
+    if *requests >= limit {
+        return false;
+    }
+    *requests += 1;
+    true
 }
 
 fn same_login(left: &Grant, right: &Grant) -> bool {

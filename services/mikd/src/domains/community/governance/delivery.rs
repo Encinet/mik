@@ -1,8 +1,8 @@
 use super::{DbResult, Error, canonical};
+use async_sqlite::rusqlite::{Connection, OptionalExtension, Row, params};
 use mik_protocol::wire::{
     GovernanceDeliveryReceipt, GovernanceGameGrant, governance_game_grant::Permission,
 };
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, Row, params};
 
 pub(super) fn request(
     db: &Connection,
@@ -101,7 +101,7 @@ pub(super) fn confirm(
     Ok(replacements)
 }
 
-fn grant(row: &Row<'_>) -> tokio_rusqlite::rusqlite::Result<GovernanceGameGrant> {
+fn grant(row: &Row<'_>) -> async_sqlite::rusqlite::Result<GovernanceGameGrant> {
     Ok(GovernanceGameGrant {
         id: row.get(0)?,
         player_id: row.get(1)?,

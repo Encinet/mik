@@ -21,16 +21,17 @@ pub(super) enum Target<'a> {
 impl Target<'_> {
     pub(super) async fn thinking(self, route: &Conversation) {
         let text = escape_qq(&assistant_thinking(Locale::get(&route.locale)));
-        if let Err(error) = Box::pin(self.reply(text_request(text))).await {
+        if let Err(error) = self.reply(text_request(text)).await {
             log_failure(&error);
         }
     }
 
     async fn reply(self, request: MessageRequest) -> qqbot_sdk_rs::Result<()> {
-        // InteractionCreate uses the dispatch event_id; do not reply to the bot's old message.
+        // Box the SDK futures here to keep the command and interaction futures small.
         match self {
-            Self::Message(event) => event.reply(request).await,
-            Self::Interaction(event) => event.reply(request).await,
+            Self::Message(event) => Box::pin(event.reply(request)).await,
+            // InteractionCreate replies using the dispatch event_id.
+            Self::Interaction(event) => Box::pin(event.reply(request)).await,
         }
         .map(|_| ())
     }

@@ -5,6 +5,10 @@ use super::{
     media::ReadyTracks,
     track::{ResolverInput, TrackId, TrackRecord, TrackRef, search_rank},
 };
+use async_sqlite::{
+    ClientBuilder,
+    rusqlite::{self, OptionalExtension, params, params_from_iter},
+};
 use database::{Database, check_cancelled};
 use mik_protocol::music::{
     MusicTrackData,
@@ -18,10 +22,6 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-};
-use tokio_rusqlite::{
-    Connection,
-    rusqlite::{self, OptionalExtension, params, params_from_iter},
 };
 use uuid::Uuid;
 
@@ -59,8 +59,12 @@ impl Registered {
 
 impl IdentityStore {
     pub async fn open(path: &Path) -> io::Result<Self> {
-        let db = Connection::open(path).await.map_err(io::Error::other)?;
-        db.call(|db| {
+        let db = ClientBuilder::new()
+            .path(path)
+            .open()
+            .await
+            .map_err(io::Error::other)?;
+        db.conn(|db| {
             db.execute_batch(
                 "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS identities (

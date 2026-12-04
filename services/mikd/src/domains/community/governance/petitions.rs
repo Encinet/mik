@@ -1,7 +1,7 @@
 use super::{DbResult, players, rules, tenures, votes};
+use async_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use mik_protocol::wire::{ChatPlayer, GovernancePetitionView, governance_result::Outcome};
 use std::collections::HashSet;
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn sponsor(
     db: &Connection,

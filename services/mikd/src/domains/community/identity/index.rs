@@ -1,10 +1,10 @@
 use super::{Binding, ExternalKey, SELECT_BINDING, binding_row};
 use crate::domains::community::Error;
+use async_sqlite::rusqlite::{Connection, Transaction};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{Arc, RwLock},
 };
-use tokio_rusqlite::rusqlite::{Connection, Transaction};
 use uuid::Uuid;
 
 #[derive(Default)]

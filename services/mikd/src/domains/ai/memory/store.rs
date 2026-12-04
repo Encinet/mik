@@ -1,4 +1,8 @@
 use super::{Change, NOTE_CHARS, NOTES_PER_PLAYER, Note, Scope};
+use async_sqlite::{
+    Client, ClientBuilder,
+    rusqlite::{self, OpenFlags, TransactionBehavior, config::DbConfig, params},
+};
 use rustix::fs::{Mode, OFlags};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,10 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
-};
-use tokio_rusqlite::{
-    Connection,
-    rusqlite::{self, OpenFlags, TransactionBehavior, config::DbConfig, params},
 };
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ pub(super) struct Update {
 }
 
 pub(super) struct Database {
-    connection: Connection,
+    connection: Client,
     owner: Arc<File>,
     total: usize,
     pub(super) generation: Uuid,
@@ -37,14 +37,16 @@ impl Database {
     pub(super) async fn open(path: PathBuf) -> io::Result<Self> {
         tokio::task::spawn_blocking(move || {
             let owner = Arc::new(lock_private_file(&path)?);
-            let mut connection = rusqlite::Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .map_err(io::Error::other)?;
-            let total = initialize(&mut connection)?;
+            let connection = ClientBuilder::new()
+                .path(path)
+                .flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+                .open_blocking()
+                .map_err(io::Error::other)?;
+            let total = connection
+                .conn_mut_blocking(|connection| Ok(initialize(connection)))
+                .map_err(io::Error::other)??;
             Ok(Self {
-                connection: Connection::from(connection),
+                connection,
                 owner,
                 total,
                 generation: Uuid::new_v4(),
@@ -85,7 +87,7 @@ impl Database {
     ) -> io::Result<T> {
         let owner = Arc::clone(&self.owner);
         self.connection
-            .call(move |connection| {
+            .conn_mut(move |connection| {
                 let _owner = owner;
                 work(connection)
             })

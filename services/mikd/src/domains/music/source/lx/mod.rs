@@ -344,7 +344,8 @@ impl Runtime {
         )
         .await;
         runtime.set_host_promise_rejection_tracker(None).await;
-        let source = source.map_err(|_| io::Error::other("LX initialization timed out"))??;
+        let source = source.map_err(|_| io::Error::other("LX initialization timed out"))?;
+        let source = source.map_err(io::Error::other)??;
         let data: Value = serde_json::from_str(&source).map_err(io::Error::other)?;
         let channels = declarations(&data)?;
         Ok((
@@ -371,7 +372,7 @@ impl Runtime {
             .lock()
             .map_err(|_| io::Error::other("LX runtime unavailable"))? =
             Instant::now() + http::TIMEOUT;
-        tokio::time::timeout(
+        let result = tokio::time::timeout(
             http::TIMEOUT,
             self.context.async_with(async |ctx| {
                 let promise = dispatch(&ctx, request).catch(&ctx).map_err(js_error)?;
@@ -383,14 +384,12 @@ impl Runtime {
             }),
         )
         .await
-        .map_err(|_| io::Error::other("LX request timed out"))
-        .and_then(|result| result)
-        .and_then(|result| {
-            if result.len() > host_functions::MAX_BYTES {
-                return Err(io::Error::other("LX result exceeds size limit"));
-            }
-            serde_json::from_str(&result).map_err(io::Error::other)
-        })
+        .map_err(|_| io::Error::other("LX request timed out"))?
+        .map_err(io::Error::other)??;
+        if result.len() > host_functions::MAX_BYTES {
+            return Err(io::Error::other("LX result exceeds size limit"));
+        }
+        serde_json::from_str(&result).map_err(io::Error::other)
     }
 }
 

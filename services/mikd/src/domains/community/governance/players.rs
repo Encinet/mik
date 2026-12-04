@@ -1,10 +1,10 @@
 use super::{DbResult, canonical, delivery, rules};
+use async_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use mik_protocol::wire::{
     ChatPlayer, GovernanceBanSnapshot, GovernanceCredential, GovernanceObservation,
     GovernancePasswordRemoval, GovernanceProfile, GovernancePromotionPause, GovernanceStaffEntry,
     governance_game_grant::Permission, governance_result::Outcome,
 };
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, params};
 
 const BAN_MAX_AGE_MS: i64 = 120_000;
 

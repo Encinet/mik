@@ -21,7 +21,7 @@ pub enum Error {
     #[error("community filesystem operation failed")]
     Io(#[from] std::io::Error),
     #[error("community SQLite operation failed")]
-    Database(#[from] tokio_rusqlite::rusqlite::Error),
+    Database(#[from] async_sqlite::rusqlite::Error),
     #[error("community queue is full or closed")]
     Busy,
     #[error("community state has changed")]
@@ -30,6 +30,15 @@ pub enum Error {
     Committed,
     #[error("operation is not permitted")]
     Denied,
+}
+
+impl From<async_sqlite::Error> for Error {
+    fn from(error: async_sqlite::Error) -> Self {
+        match error {
+            async_sqlite::Error::Rusqlite(error) => Self::Database(error),
+            _ => Self::Busy,
+        }
+    }
 }
 
 fn java_whitespace(ch: char) -> bool {

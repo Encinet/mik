@@ -14,7 +14,7 @@ pub(super) const HISTORY: u8 = 2;
 pub(super) const HISTORY_DONE: u8 = 4;
 pub(super) const HISTORY_ABORT: u8 = 5;
 pub(super) const MAX_RECORDS: u32 = 16_384;
-pub(super) const MAX_INPUT: usize = 32 * 1024 + 5 + crypto::TAG_SIZE;
+pub(super) const MAX_INPUT: usize = 40 * 1024 + 5 + crypto::TAG_SIZE;
 
 #[derive(Clone)]
 pub(super) struct Output {

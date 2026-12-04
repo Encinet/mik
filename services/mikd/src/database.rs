@@ -1,5 +1,5 @@
 //! Initialize empty stores and admit only the format supported by this daemon.
-use tokio_rusqlite::rusqlite::{self, Connection, TransactionBehavior};
+use async_sqlite::rusqlite::{self, Connection, TransactionBehavior};
 
 pub(crate) fn open_current<E: From<rusqlite::Error>>(
     db: &mut Connection,

@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 const SUMMARY_LIMIT: usize = 384;
+const RESPONSE_TOO_LARGE: &str = "model response exceeds its size limit";
 
 #[allow(
     clippy::result_large_err,
@@ -22,7 +23,7 @@ pub(super) async fn stream(
 ) -> Result<WireFrame, ProviderError> {
     let decoder = wire.decoder();
     let mut document = <Chat as Wire>::Reassembler::default();
-    let mut framer = SseFramer::new();
+    let mut framer = SseFramer::with_limit(MAX_MODEL_RESPONSE);
     let mut summary = Summary::default();
     let mut remaining = MAX_MODEL_RESPONSE;
     while let Some(chunk) = response
@@ -32,8 +33,9 @@ pub(super) async fn stream(
     {
         remaining = remaining
             .checked_sub(chunk.len())
-            .ok_or_else(|| failure("model response exceeds its size limit"))?;
+            .ok_or_else(|| failure(RESPONSE_TOO_LARGE))?;
         for event in framer.push(&chunk) {
+            let event = event.map_err(|_| failure(RESPONSE_TOO_LARGE))?;
             if event.data == "[DONE]" {
                 let reply = document.finish();
                 check_reply(&reply).map_err(failure)?;

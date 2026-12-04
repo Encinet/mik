@@ -88,8 +88,15 @@ pub(super) async fn live(
                 }
             }
             Some(packet) = private.recv() => {
-                if let Some(game) = web.chat.game() {
-                    let viewer = &lease.grant.player_uuid;
+                let viewer = &lease.grant.player_uuid;
+                let own_identity = packet.peer == *viewer
+                    && matches!(packet.frame["type"].as_str(),
+                        Some("privateIdentityChanged" | "privateEndpointsChanged"));
+                if own_identity {
+                    if session.state.borrow().permits_reply(&lease, now()) {
+                        output.json(&packet.frame).await?;
+                    }
+                } else if let Some(game) = web.chat.game() {
                     let hidden = presence.hidden_for(&game, viewer);
                     if !hidden.contains(&packet.peer) && permits_delivery(web, session, &lease, &game, &hidden) {
                         guard_write(output.json(&packet.frame), scope_ended(web, session, &lease, &game, &hidden)).await?;

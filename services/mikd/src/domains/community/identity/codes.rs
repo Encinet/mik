@@ -1,7 +1,7 @@
 use super::{ExternalKey, LinkCode};
 use crate::domains::community::Error;
+use async_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 const CODE_TTL_MS: i64 = 5 * 60 * 1000;

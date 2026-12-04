@@ -8,12 +8,12 @@ mod tests;
 mod votes;
 
 use super::{CommunityStore, Error, store::now_ms};
+use async_sqlite::rusqlite::{Connection, TransactionBehavior, params};
 use mik_protocol::wire::{
     GovernanceActionRequest, GovernanceCommand, GovernanceQuery, GovernanceResult,
     governance_action_request::Action, governance_command::Operation, governance_query::View,
     governance_result::Outcome, governance_vote_view::Termination,
 };
-use tokio_rusqlite::rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 type DbResult<T> = Result<T, Error>;

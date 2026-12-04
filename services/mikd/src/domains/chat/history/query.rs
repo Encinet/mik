@@ -4,11 +4,11 @@ use super::{
     uuid,
 };
 use crate::domains::chat::model::Channel;
+use async_sqlite::rusqlite::{Connection, params, types::ValueRef};
 use mik_protocol::wire::ChatRecord;
 use prost::Message;
 use serde::Serialize;
 use std::sync::Arc;
-use tokio_rusqlite::rusqlite::{Connection, params, types::ValueRef};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

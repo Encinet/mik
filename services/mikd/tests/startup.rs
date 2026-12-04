@@ -52,7 +52,9 @@ mod tests {
 
     fn http() -> reqwest::Client {
         // Reqwest is built with rustls-no-provider, even for loopback HTTP fixtures.
-        drop(rustls::crypto::ring::default_provider().install_default());
+        #[expect(deprecated, reason = "use the same TLS provider as mikd")]
+        let provider = rustls::crypto::ring::default_provider();
+        drop(provider.install_default());
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -675,7 +677,7 @@ mod tests {
         let directory = private_directory();
         let root = directory.path();
         let path = root.join("chat-messages-v6.sqlite");
-        let db = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
+        let db = async_sqlite::rusqlite::Connection::open(&path).unwrap();
         db.execute_batch("PRAGMA application_id=0x4d494b48; PRAGMA user_version=7;")
             .unwrap();
         drop(db);

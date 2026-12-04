@@ -1,4 +1,8 @@
 use super::{Error, identity::BindingIndex, schema, validate_target_path};
+use async_sqlite::{
+    Client, ClientBuilder,
+    rusqlite::{Connection, OpenFlags, config::DbConfig},
+};
 use rustix::fs::{Mode, OFlags};
 use std::{
     fs::{self, File, Metadata},
@@ -9,14 +13,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
-use tokio_rusqlite::{
-    Connection as AsyncConnection,
-    rusqlite::{Connection, OpenFlags, config::DbConfig},
-};
 
 pub struct CommunityStore {
     pub(super) binding_index: Arc<BindingIndex>,
-    connection: AsyncConnection,
+    connection: Client,
     ownership: Arc<File>,
     gate: Arc<RwLock<()>>,
     requests: Arc<Semaphore>,
@@ -42,20 +42,19 @@ impl CommunityStore {
             .await
             .map_err(|_| Error::Busy)??,
         );
-        let connection = AsyncConnection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .await?;
+        let connection = ClientBuilder::new()
+            .path(path)
+            .flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+            .open()
+            .await?;
         let initialization_lock = Arc::clone(&ownership);
         let binding_index = connection
-            .call(move |connection| {
+            .conn_mut_and_then(move |connection| {
                 let _lock = initialization_lock;
                 initialize(connection)?;
                 BindingIndex::load(connection)
             })
-            .await
-            .map_err(worker_error)?;
+            .await?;
         Ok(Self {
             binding_index: Arc::new(binding_index),
             connection,
@@ -86,13 +85,18 @@ impl CommunityStore {
         f: impl FnOnce(&mut Connection) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let work = self.admit()?;
-        self.connection
-            .call(move |connection| {
-                let _work = work;
-                f(connection)
-            })
-            .await
-            .map_err(worker_error)
+        let connection = self.connection.clone();
+        // Keep admitted work alive if its caller drops while the SQLite worker is busy.
+        tokio::spawn(async move {
+            connection
+                .conn_mut_and_then(move |connection| {
+                    let _work = work;
+                    f(connection)
+                })
+                .await
+        })
+        .await
+        .map_err(|_| Error::Busy)?
     }
 
     /// Stops admission and drains SQLite work, including canceled requests.
@@ -101,14 +105,7 @@ impl CommunityStore {
     pub async fn close(&self) -> Result<(), Error> {
         self.requests.close();
         let _drained = self.gate.write().await;
-        self.connection
-            .clone()
-            .close()
-            .await
-            .map_err(|error| match error {
-                tokio_rusqlite::Error::Close((_, error)) => Error::Database(error),
-                _ => Error::Busy,
-            })
+        self.connection.close().await.map_err(Error::from)
     }
 }
 
@@ -120,13 +117,6 @@ pub(super) fn now_ms() -> Result<i64, Error> {
             .as_millis(),
     )
     .map_err(|_| Error::Invalid("clock exhausted"))
-}
-
-fn worker_error(error: tokio_rusqlite::Error<Error>) -> Error {
-    match error {
-        tokio_rusqlite::Error::Error(error) => error,
-        _ => Error::Busy,
-    }
 }
 
 fn private_regular_file(metadata: &Metadata) -> Result<(), Error> {

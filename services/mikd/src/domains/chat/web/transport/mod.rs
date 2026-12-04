@@ -39,7 +39,7 @@ type Socket = WebSocketStream<TcpStream>;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;
 const PATH: &str = "/ws";
-const VERSION: &str = "2026-12-04-3";
+const VERSION: &str = "2026-12-04-5";
 const ACCEPTS_PER_SECOND: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -127,10 +127,6 @@ async fn upgrade(stream: TcpStream, mut address: IpAddr, origin: &str) -> Result
         .max_write_buffer_size(record::MAX_RESPONSE + 1024)
         .max_message_size(Some(framing::MAX_INPUT))
         .max_frame_size(Some(framing::MAX_INPUT));
-    #[expect(
-        clippy::result_large_err,
-        reason = "the upgrade API takes ownership of error responses"
-    )]
     let upgrade = |request: &Request, mut response: Response| {
         let headers = request.headers();
         let single = |name: &str| {

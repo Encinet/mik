@@ -8,6 +8,7 @@ use crate::domains::{
     },
     community::CommunityStore,
 };
+use async_sqlite::rusqlite::Connection;
 use mik_protocol::wire::{
     ChatBody, ChatEvent, ChatExternalIdentity, ChatGamePeer, ChatPart, ChatPlayer,
     ChatPresenceNotice, ChatPublication, ChatRecord, ChatTextRun, ChatWebRoster,
@@ -20,7 +21,6 @@ use mik_protocol::wire::{
 };
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, sync::Arc};
 use tokio::sync::broadcast;
-use tokio_rusqlite::rusqlite::Connection;
 use uuid::Uuid;
 
 async fn chat_fixture() -> (tempfile::TempDir, ChatService) {

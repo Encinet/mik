@@ -1,11 +1,11 @@
 use super::{DbResult, delivery, players, rules, tenures};
+use async_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use mik_protocol::wire::{
     ChatPlayer, GovernanceBallot, GovernanceVoteView,
     governance_game_grant::Permission,
     governance_result::Outcome,
     governance_vote_view::{Failure, Status, Termination},
 };
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn open(
     db: &Connection,

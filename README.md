@@ -28,7 +28,7 @@ AI、QQ、Matrix 默认关闭。要接受新玩家，至少配置一个可[绑�
 | 地段与建造 | `/plot`；地段管理、权限、公告板与选区编辑 |
 | 封禁管理 | `/ban`；封禁玩家、查看在押账号；[监狱配置与封禁准入](docs/server-prison.md) |
 | 音乐与音游 | `/music`；[曲库、唱片机与玩法](docs/music.md) |
-| 聊天与社交 | 网页 `/chat`、游戏 `/msg`；[互通、历史与 QQ／Matrix 配置](docs/chat.md) |
+| 聊天与社交 | 网页 `/chat`、游戏 `/msg`。[跨端互通与 QQ／Matrix](docs/chat.md) · [网页聊天](docs/web-chat.md) |
 | 账号与身份 | `/password`、`/bind <平台>`；[游戏和网页登录](docs/account-security.md) |
 | 玩家 AI 助手 | `/ai <问题>`；[游戏用法与配置](docs/ai.md) |
 | 社区治理 | `/gov`；[规则、名册与投票](docs/governance.md) |

@@ -1,5 +1,5 @@
 use super::{BindingChange, Error, store::now_ms};
-use tokio_rusqlite::rusqlite::{self, Connection, Row, params};
+use async_sqlite::rusqlite::{self, Connection, Row, params};
 use uuid::Uuid;
 
 const FIELDS: &str = "id,operation_id,account_id,kind,binding_id,binding_platform";

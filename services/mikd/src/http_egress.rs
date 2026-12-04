@@ -10,8 +10,13 @@ use std::{io, net::IpAddr, sync::Arc, time::Duration};
 pub(crate) fn ensure_tls_provider() {
     // Required by reqwest's rustls-no-provider feature, including inside Matrix.
     if CryptoProvider::get_default().is_none() {
+        #[expect(
+            deprecated,
+            reason = "share QQ's TLS provider for the Linux cross-build"
+        )]
+        let provider = ring::default_provider();
         // A concurrent client may already have installed the same provider.
-        drop(ring::default_provider().install_default());
+        drop(provider.install_default());
     }
 }
 

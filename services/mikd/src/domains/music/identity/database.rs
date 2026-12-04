@@ -1,15 +1,15 @@
+use async_sqlite::{Client, rusqlite};
 use std::{io, sync::Arc};
 use tokio::sync::Semaphore;
-use tokio_rusqlite::{Connection, rusqlite};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Database {
-    connection: Connection,
+    connection: Client,
     slots: Arc<Semaphore>,
 }
 
 impl Database {
-    pub fn new(connection: Connection, capacity: usize) -> Self {
+    pub fn new(connection: Client, capacity: usize) -> Self {
         Self {
             connection,
             slots: Arc::new(Semaphore::new(capacity)),
@@ -30,7 +30,7 @@ impl Database {
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
         self.connection
-            .call(move |db| {
+            .conn_mut(move |db| {
                 let _permit = permit;
                 check_cancelled(&cancel)?;
                 operation(db, &cancel)
@@ -40,11 +40,7 @@ impl Database {
     }
 
     pub async fn close(&self) -> io::Result<()> {
-        self.connection
-            .clone()
-            .close()
-            .await
-            .map_err(io::Error::other)
+        self.connection.close().await.map_err(io::Error::other)
     }
 }
 

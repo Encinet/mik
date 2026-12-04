@@ -3,13 +3,13 @@ mod index;
 mod service;
 
 use super::{CommunityStore, Error, java_whitespace, outbox, schema, store::now_ms};
+use async_sqlite::rusqlite::{
+    self, Connection, OptionalExtension, Row, TransactionBehavior, params,
+};
 pub use codes::IssuedCode;
 pub(crate) use index::BindingIndex;
 pub(crate) use service::{IdentityService, MembershipEvidence};
 use sha2::{Digest, Sha256};
-use tokio_rusqlite::rusqlite::{
-    self, Connection, OptionalExtension, Row, TransactionBehavior, params,
-};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 

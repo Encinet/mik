@@ -7,6 +7,10 @@ use super::{
     model::{Destination, destination, uuid},
     routing::NativeEvent,
 };
+use async_sqlite::{
+    Client, ClientBuilder,
+    rusqlite::{self, Connection, OpenFlags, OptionalExtension, TransactionBehavior, params},
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use cursor::Cursors;
 #[cfg(test)]
@@ -24,10 +28,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{RwLock, Semaphore};
-use tokio_rusqlite::{
-    Connection as AsyncConnection,
-    rusqlite::{self, Connection, OpenFlags, OptionalExtension, TransactionBehavior, params},
-};
 use uuid::Uuid;
 
 const PAGE_SIZE: usize = 256;
@@ -55,6 +55,15 @@ pub(crate) enum HistoryError {
 impl From<rusqlite::Error> for HistoryError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Database(Arc::new(error))
+    }
+}
+
+impl From<async_sqlite::Error> for HistoryError {
+    fn from(error: async_sqlite::Error) -> Self {
+        match error {
+            async_sqlite::Error::Rusqlite(error) => error.into(),
+            _ => Self::Busy,
+        }
     }
 }
 
@@ -112,8 +121,8 @@ impl Append {
 }
 
 pub(crate) struct HistoryStore {
-    writer: AsyncConnection,
-    readers: [AsyncConnection; 2],
+    writer: Client,
+    readers: [Client; 2],
     next_reader: AtomicUsize,
     read_slots: Arc<Semaphore>,
     cursors: Arc<Cursors>,
@@ -130,23 +139,22 @@ impl HistoryStore {
         let ownership = tokio::task::spawn_blocking(move || lock_history(&owned_path))
             .await
             .map_err(std::io::Error::other)??;
-        let writer = AsyncConnection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .await?;
+        let writer = ClientBuilder::new()
+            .path(path)
+            .flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+            .open()
+            .await?;
         let cursors = writer
-            .call(|connection| {
+            .conn_mut_and_then(|connection| {
                 let cursors = initialize(connection)?;
                 let mode: String =
                     connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
                 if mode != "wal" {
                     return Err(HistoryError::Invalid("history database requires WAL"));
                 }
-                Ok(cursors)
+                Ok::<_, HistoryError>(cursors)
             })
-            .await
-            .map_err(unwrap_error)?;
+            .await?;
         let readers = [open_reader(path).await?, open_reader(path).await?];
         Ok(Self {
             writer,
@@ -168,7 +176,7 @@ impl HistoryStore {
             return Err(HistoryError::Busy);
         }
         self.writer
-            .call(move |connection| {
+            .conn_mut_and_then(move |connection| {
                 let results = append_entries(connection, &appends, now_ms()?)?;
                 Ok(results
                     .into_iter()
@@ -177,7 +185,6 @@ impl HistoryStore {
                     .collect())
             })
             .await
-            .map_err(unwrap_error)
     }
 
     pub(super) async fn web_receipt(
@@ -225,12 +232,11 @@ impl HistoryStore {
             .map_err(|_| HistoryError::Busy)?;
         let i = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
         self.readers[i]
-            .call(move |db| {
+            .conn_mut_and_then(move |db| {
                 let _permit = permit;
                 read(db, now_ms()?)
             })
             .await
-            .map_err(unwrap_error)
     }
 
     pub(super) async fn prune(&self) -> Result<(), HistoryError> {
@@ -239,9 +245,8 @@ impl HistoryStore {
             return Err(HistoryError::Busy);
         }
         self.writer
-            .call(|connection| prune(connection, now_ms()?))
+            .conn_mut_and_then(|connection| prune(connection, now_ms()?))
             .await
-            .map_err(unwrap_error)
     }
 
     pub(super) async fn close(&self) -> Result<(), HistoryError> {
@@ -251,22 +256,17 @@ impl HistoryStore {
         }
         *closed = true;
         let [first, second] = &self.readers;
-        let (first, second) = tokio::join!(first.clone().close(), second.clone().close());
+        let (first, second) = tokio::join!(first.close(), second.close());
         self.writer
-            .clone()
             .close()
             .await
             .and(first)
             .and(second)
-            .map_err(|error| match error {
-                tokio_rusqlite::Error::Close((_, cause)) => HistoryError::from(cause),
-                _ => HistoryError::Busy,
-            })
+            .map_err(HistoryError::from)
     }
 }
 
-/// tokio-rusqlite keeps queued work after a future drops. Scope SQLite cancellation to this
-/// invocation on its reader thread so a late `STOP_SENDING` cannot interrupt the next request.
+/// Stop a running SQLite query when its caller drops, without interrupting the next query.
 fn cancellable_read<T>(
     db: &mut Connection,
     caller: tokio::sync::oneshot::Sender<()>,
@@ -319,29 +319,20 @@ fn lock_history(path: &Path) -> Result<File, HistoryError> {
     Ok(ownership)
 }
 
-async fn open_reader(path: &Path) -> Result<AsyncConnection, HistoryError> {
-    let reader = AsyncConnection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .await?;
+async fn open_reader(path: &Path) -> Result<Client, HistoryError> {
+    let reader = ClientBuilder::new()
+        .path(path)
+        .flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .open()
+        .await?;
     reader
-        .call(|connection| {
+        .conn(|connection| {
             connection.execute_batch(
                 "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;",
-            )?;
-            Ok(())
+            )
         })
-        .await
-        .map_err(unwrap_error)?;
+        .await?;
     Ok(reader)
-}
-
-fn unwrap_error(error: tokio_rusqlite::Error<HistoryError>) -> HistoryError {
-    match error {
-        tokio_rusqlite::Error::Error(error) => error,
-        _ => HistoryError::Busy,
-    }
 }
 
 fn now_ms() -> Result<i64, HistoryError> {
@@ -1322,14 +1313,14 @@ mod tests {
         let writer = store.writer.clone();
         let pending = tokio::spawn(async move {
             writer
-                .call_raw(move |connection| {
+                .conn_mut(move |connection| {
                     let transaction = connection.transaction().unwrap();
                     transaction
                         .execute("DELETE FROM chat_messages", [])
                         .unwrap();
                     started.send(()).unwrap();
                     release.recv_timeout(Duration::from_secs(5)).unwrap();
-                    transaction.commit().unwrap();
+                    transaction.commit()
                 })
                 .await
                 .unwrap();

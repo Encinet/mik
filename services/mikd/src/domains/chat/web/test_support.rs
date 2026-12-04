@@ -15,7 +15,9 @@ pub(super) async fn open_chat() -> (tempfile::TempDir, Arc<WebChat>) {
         chat,
         Arc::default(),
         zeroize::Zeroizing::new("fixture-control".into()),
+        &directory.path().join("identities.db"),
     )
+    .await
     .unwrap();
     (directory, web)
 }

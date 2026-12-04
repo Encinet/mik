@@ -1,6 +1,6 @@
 use super::TrackRef;
+use async_sqlite::{Client, ClientBuilder, rusqlite::params};
 use std::{io, path::Path, sync::Arc};
-use tokio_rusqlite::{Connection, rusqlite::params};
 
 pub(super) struct Cached {
     pub track: Arc<TrackRef>,
@@ -11,13 +11,17 @@ pub(super) struct Cached {
     pub used: i64,
 }
 
-pub(super) struct Index(Connection);
+pub(super) struct Index(Client);
 
 impl Index {
     pub async fn open(path: &Path) -> io::Result<Self> {
-        let connection = Connection::open(path).await.map_err(io::Error::other)?;
+        let connection = ClientBuilder::new()
+            .path(path)
+            .open()
+            .await
+            .map_err(io::Error::other)?;
         connection
-            .call(|db| {
+            .conn(|db| {
                 db.execute_batch(
                     "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS media (
@@ -38,12 +42,12 @@ impl Index {
     }
 
     pub async fn close(&self) -> io::Result<()> {
-        self.0.clone().close().await.map_err(io::Error::other)
+        self.0.close().await.map_err(io::Error::other)
     }
 
     pub async fn entries(&self, after: Option<Arc<TrackRef>>) -> io::Result<Vec<Cached>> {
         self.0
-            .call(move |db| {
+            .conn(move |db| {
                 let (platform, id) = after
                     .as_ref()
                     .map_or(("", ""), |key| (key.platform.as_str(), key.id.as_str()));
@@ -72,7 +76,7 @@ impl Index {
 
     pub async fn store(&self, record: Cached) -> io::Result<()> {
         self.0
-            .call(move |db| {
+            .conn(move |db| {
                 db.execute(
                     "INSERT OR REPLACE INTO media VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
@@ -93,7 +97,7 @@ impl Index {
 
     pub async fn touch(&self, version: String, used: i64) -> io::Result<()> {
         self.0
-            .call(move |db| {
+            .conn(move |db| {
                 db.execute(
                     "UPDATE media SET used=MAX(used, ?2) WHERE version=?1",
                     params![version, used],
@@ -109,7 +113,7 @@ impl Index {
             return Ok(());
         }
         self.0
-            .call(move |db| {
+            .conn_mut(move |db| {
                 let tx = db.transaction()?;
                 {
                     let mut delete = tx.prepare("DELETE FROM media WHERE version=?1")?;

@@ -11,6 +11,48 @@ fn private_root() -> tempfile::TempDir {
     root
 }
 
+#[tokio::test]
+async fn close_drains_a_queued_write_after_the_caller_drops() {
+    let root = private_root();
+    let path = root.path().join("community.db");
+    let store = Arc::new(CommunityStore::open(&path).await.unwrap());
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .call(move |_| {
+                    started.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    running.await.unwrap();
+
+    let player = Uuid::parse_str(PLAYER).unwrap();
+    {
+        let write = store.issue_link_code(player, "Player".into(), "qq", || true);
+        tokio::pin!(write);
+        assert!(futures_util::poll!(&mut write).is_pending());
+    }
+    release.send(()).unwrap();
+    store.close().await.unwrap();
+    blocker.await.unwrap().unwrap();
+    drop(store);
+
+    let reopened = CommunityStore::open(&path).await.unwrap();
+    assert!(
+        reopened
+            .cancel_link_code(player, "qq", || true)
+            .await
+            .unwrap()
+    );
+    reopened.close().await.unwrap();
+}
+
 struct FixedMembership(Membership);
 
 impl MembershipEvidence for FixedMembership {

@@ -1,6 +1,6 @@
 use super::{DbResult, delivery, players, rules};
+use async_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use mik_protocol::wire::{governance_game_grant::Permission, governance_vote_view::Termination};
-use tokio_rusqlite::rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn current(db: &Connection, player: &str) -> DbResult<Option<i64>> {
     Ok(db

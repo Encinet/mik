@@ -1,5 +1,5 @@
 use super::{Error, java_whitespace};
-use tokio_rusqlite::rusqlite::{self, Connection, Row, params};
+use async_sqlite::rusqlite::{self, Connection, Row, params};
 use uuid::Uuid;
 
 pub(super) const APPLICATION_ID: i32 = 0x4d49_4b43; // MIKC
