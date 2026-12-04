@@ -50,7 +50,6 @@ pub(super) struct Config {
 pub(super) struct WebChatConfig {
     pub(super) port: u16,
     pub(super) ml_dsa_key: PathBuf,
-    pub(super) identities: PathBuf,
     pub(super) control_token: Zeroizing<String>,
     pub(super) origin: String,
 }
@@ -222,7 +221,6 @@ fn web_chat_config(launch: &Launch) -> io::Result<Option<WebChatConfig>> {
     Ok(Some(WebChatConfig {
         port,
         ml_dsa_key: launch.state.join("web-chat-ml-dsa-87.key"),
-        identities: launch.state.join("web-chat-identities.sqlite"),
         origin: WEB_CHAT_ORIGIN.into(),
         control_token: token,
     }))

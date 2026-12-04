@@ -141,4 +141,4 @@ MikData 通过现有 VPC 服务查询回环接口 `GET /api/auth/accounts/:uuid`
 
 浏览器用 HttpOnly Cookie `__Host-mik_sid` 保存随机登录令牌。MikData 在 Cloudflare D1 的 `auth_sessions` 表中保存会话记录，以令牌的 SHA-256 哈希为索引，记录包含玩家 UUID、认证时间、空闲期限和绝对期限。网页验证码与 Passkey 登录复用封禁事实。封禁复核会撤销网站会话，解封保留 Passkey。
 
-打开网页聊天时，MikData 核验网站会话并向 mikd 提交授权，mikd 为当前 WebSocket 建立短期租约。重新登录后，同一浏览器可以继续使用本机保存的私聊设备密钥。[网页授权与传输](web-chat.md#网页授权与传输) · [设备清单](web-chat.md#设备清单)
+打开网页聊天时，MikData 核验网站会话并向 mikd 提交授权，mikd 为当前 WebSocket 建立短期租约。取得租约的浏览器自动登记当次连接的私聊公钥。[网页授权与传输](web-chat.md#网页授权与传输) · [端点登记](web-chat.md#端点登记)

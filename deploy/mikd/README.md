@@ -38,7 +38,7 @@ readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | 
 | systemd 单元 | `/etc/systemd/system/mikd.service` | 安装 [mikd.service](mikd.service)。 |
 | QQ／Matrix 群与房间规则 | `/etc/mikd/social.yml` | 启用时复制 [social.example.yml](social.example.yml)。 |
 | AI 端点与模型 | `/etc/mikd/ai.yml` | 启用时复制 [ai.example.yml](ai.example.yml)。 |
-| 持久数据 | `/var/lib/mikd/` | `chat-messages-v6.sqlite`、`community.db`、`web-chat-identities.sqlite`、签名密钥与业务文件；需要备份。 |
+| 持久数据 | `/var/lib/mikd/` | `chat-messages-v6.sqlite`、`community.db`、签名密钥与业务文件。需要备份。 |
 | 缓存 | `/var/cache/mikd/` | 远端媒体字节与 Minecraft Wiki 索引；可重建。人工歌词属于持久数据。 |
 
 `mikd` 启动时自动读取两份 YAML；缺少哪份就关闭对应功能。存在的 YAML 须对服务账号可读。Paper 直接使用 `/run/mik/mikd.sock`、后台账号 `mikd` 和实例名 `paper`，标准部署不需要 `plugins/mik/mikd.yml`。
@@ -115,16 +115,16 @@ MikData 经私网访问 mikd 的 HTTP API `127.0.0.1:35353`。mikd 通过 HTTPS 
 
 1. 将聊天域名设为 Tunnel 的公开主机名。回源保留 `Origin: https://mcmik.top`，由代理设置 `X-Forwarded-Proto: https`。在 Cloudflare 边缘按客户端 IP 限制 `/ws` 的 Upgrade 请求频率，回源的 `CF-Connecting-IP` 由 Cloudflare 提供。
 2. 执行两次 `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`，得到两个独立的 32 字节随机值的 Base64url 编码。将第一份作为 `MIKDATA_TO_MIKD_CHAT_TOKEN` 同名同值写入 `/etc/mikd/secrets.env` 和 MikData Worker Secret。第二份作为 `MIKDATA_CHAT_LEASE_MASTER_KEY` 写入 MikData Worker Secret，用于派生续租密钥。
-3. 重启 mikd。首次开启网页聊天时，mikd 自动创建 `/var/lib/mikd/web-chat-identities.sqlite`，并生成权限为 `0600` 的 PKCS#8 传输签名私钥 `/var/lib/mikd/web-chat-ml-dsa-87.key`。备份这两个文件。通过可信运维渠道取得启动日志 `mikd Web chat public key` 的完整值（2592 字节原始公钥，3456 字符无填充 Base64url），设为 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY` 后构建并发布 MikWeb。
+3. 重启 mikd。首次开启网页聊天时，mikd 生成权限为 `0600` 的 PKCS#8 传输签名私钥 `/var/lib/mikd/web-chat-ml-dsa-87.key`。备份此文件。通过可信运维渠道取得启动日志 `mikd Web chat public key` 的完整值（2592 字节原始公钥，3456 字符无填充 Base64url），设为 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY` 后构建并发布 MikWeb。
 4. 启用网站登录及授权的同源转发。有会话 Cookie 的 `GET /api/auth/me` 重写到 MikData 的 `/auth/session`，无 Cookie 时由 CDN 返回访客状态。`POST /api/chat/connect` 由 CDN 转给 MikData，处理领票和通道授权。[MikData 配置](https://github.com/Encinet/mikdata#deployment) · [网页授权与传输](../../docs/web-chat.md#网页授权与传输)
 
 mikd 在读取 `/api/chat/admit`、`/api/chat/binding`、`/api/chat/authorize` 和 `/api/chat/revoke` 的请求体前验证 Bearer 服务凭据。通过私网隧道访问这些接口，代理日志保留请求状态和耗时。
 
 ### 更新与验收
 
-升级 WebSocket 协议时同步发布 mikd 和 MikWeb，沿用原传输签名密钥，让已打开的聊天页刷新。轮换 `MIKDATA_TO_MIKD_CHAT_TOKEN` 时同步更新两端并重启 mikd。轮换 `MIKDATA_CHAT_LEASE_MASTER_KEY` 后，浏览器在旧租约到期时重新获取授权。
+升级到 WebSocket 协议 `2026-12-05-1` 时同步发布 mikd 和 MikWeb，沿用原传输签名密钥，让已打开的聊天页刷新。轮换 `MIKDATA_TO_MIKD_CHAT_TOKEN` 时同步更新两端并重启 mikd。轮换 `MIKDATA_CHAT_LEASE_MASTER_KEY` 后，浏览器在旧租约到期时重新获取授权。
 
-网页接入验收检查发言和重连后的公共历史补读、同一登录的多标签页退出、设备清单读取，以及两台在线浏览器的加密私聊与解密回执。[互通测试](../../tests/interop/README.md#网页聊天互通)
+网页接入验收检查发言和重连后的公共历史补读、同一登录的多标签页退出，以及新登录浏览器的端点自动登记、加密私聊与解密回执。[互通测试](../../tests/interop/README.md#网页聊天互通)
 
 ## 社交平台
 

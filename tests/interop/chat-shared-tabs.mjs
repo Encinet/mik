@@ -89,14 +89,7 @@ export async function sharedChatFixture(web, publicKey, issueTicket) {
           throw Error('Shared tab did not go online once after HTTP authorization');
       })));
       if (admissions !== 1 || grants !== 1) throw Error(`Two tabs triggered ${admissions} admissions and ${grants} authorizations`);
-      const readDevices = async (tab) => tab.evaluate(() => testChat.privateIdentity({ type: 'devices' }));
-      const devices = await readDevices(first);
-      if (devices.type !== 'devices' || !devices.manage || !devices.approved || devices.devices.length !== 1)
-        throw Error('The worker could not establish the account device manifest over the WebSocket');
       await first.close();
-      const remaining = await readDevices(second);
-      if (!remaining.approved || remaining.record.root !== devices.record.root)
-        throw Error('The remaining tab lost access to the registered device manifest');
       const page = await second.evaluate(() => testChat.readHistory({ channel: 'public' }));
       if (!page.messages.length || grants !== 1)
         throw Error('The remaining tab lost its authorized public history after closing the first tab');

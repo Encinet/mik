@@ -1,4 +1,4 @@
-use super::{Connection, Lease, Registration, Sessions, State, WebChat, identity::Manifest};
+use super::{Connection, Lease, Registration, Sessions, State, WebChat};
 use crate::domains::chat::{history::next_order, now, web::application::error};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use mik_protocol::wire::ChatPlayer;
@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 type Failure = &'static str;
+const PUBLIC_KEY_BYTES: usize = 2592;
 pub(in crate::domains::chat::web) struct Packet {
     pub(in crate::domains::chat::web) peer: String,
     pub(in crate::domains::chat::web) frame: Value,
@@ -20,7 +21,7 @@ pub(in crate::domains::chat::web) struct Packet {
 
 pub(super) struct Endpoint {
     pub(super) id: String,
-    device: String,
+    public_key: String,
     watched: HashSet<String>,
     accepted: HashMap<String, Accepted>,
 }
@@ -28,21 +29,8 @@ pub(super) struct Endpoint {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum Request {
-    #[serde(rename = "privateIdentityRead")]
-    ReadIdentities {
-        request_id: String,
-        owners: Vec<String>,
-    },
-    #[serde(rename = "privateIdentityPublish")]
-    PublishIdentity {
-        request_id: String,
-        manifest: Manifest,
-        reset: bool,
-    },
     #[serde(rename = "privateRegister")]
-    Register { endpoint: String, device: String },
-    #[serde(rename = "privateUnregister")]
-    Unregister { endpoint: String },
+    Register { public_key: String },
     #[serde(rename = "privateGamePrepare")]
     GamePrepare {
         request_id: String,
@@ -234,20 +222,10 @@ impl WebChat {
             return Some(error("", "authorization_expired"));
         }
         let reply = match request {
-            Request::ReadIdentities { request_id, owners } => self
-                .read_identities(&request_id, owners)
-                .await
-                .unwrap_or_else(|why| error(&request_id, why)),
-            Request::PublishIdentity { request_id, manifest, reset } => self
-                .publish_identity(session, lease, &request_id, manifest, reset)
-                .await
-                .unwrap_or_else(|why| error(&request_id, why)),
-            Request::Register { endpoint, device } => self
-                .register_private(session, lease, endpoint, device)
-                .await
-                .unwrap_or_else(|why| error("", why)),
-            Request::Unregister { endpoint } => self
-                .unregister_private(session, lease, &endpoint)
+            Request::Register { public_key } => self
+                .lock_sessions()
+                .ok_or("chat_busy")
+                .and_then(|mut sessions| sessions.register_private(&session.id, lease, public_key))
                 .unwrap_or_else(|why| error("", why)),
             Request::GamePrepare { request_id, target_uuid, sessions } => {
                 self.game_copy(session, lease, &request_id, &target_uuid, sessions, None).await
@@ -305,32 +283,6 @@ impl WebChat {
         Ok(
             json!({"type":"privateEndpoints","targetUuid":target,"requestId":id,"endpoints":endpoints}),
         )
-    }
-
-    fn unregister_private(
-        &self,
-        session: &Registration<'_>,
-        lease: &Arc<Lease>,
-        endpoint: &str,
-    ) -> Result<Value, Failure> {
-        let mut sessions = self.lock_sessions().ok_or("chat_busy")?;
-        let connection = sessions
-            .connections
-            .get_mut(&session.id)
-            .ok_or("authorization_expired")?;
-        if !encoded(endpoint, 32)
-            || !connection.state.borrow().permits_reply(lease, now())
-            || connection
-                .private
-                .as_ref()
-                .is_some_and(|current| current.id != endpoint)
-        {
-            return Err("invalid_endpoint");
-        }
-        if connection.private.take().is_some() {
-            sessions.private_changed(&lease.grant.player_uuid, Some(endpoint));
-        }
-        Ok(json!({"type":"privateUnregistered"}))
     }
 
     fn private_signal(
@@ -462,25 +414,19 @@ impl Connection {
         let endpoint = self.private.as_ref()?;
         Some(json!({
             "playerUuid":lease.grant.player_uuid, "playerName":lease.grant.player_name,
-            "endpoint":endpoint.id, "device":endpoint.device,
+            "endpoint":endpoint.id, "publicKey":endpoint.public_key,
         }))
     }
 }
 
 impl Sessions {
-    pub(super) fn register_private(
+    fn register_private(
         &mut self,
         socket: &str,
         lease: &Arc<Lease>,
-        endpoint: String,
-        device: String,
+        public_key: String,
     ) -> Result<Value, Failure> {
-        if self.connections.values().any(|connection| {
-            connection
-                .private
-                .as_ref()
-                .is_some_and(|entry| entry.id == endpoint)
-        }) {
+        if !encoded(&public_key, PUBLIC_KEY_BYTES) {
             return Err("invalid_endpoint");
         }
         let connection = self
@@ -493,10 +439,11 @@ impl Sessions {
         if connection.private.is_some() {
             return Err("invalid_endpoint");
         }
-        let ready = json!({"type":"privateReady","endpoint":endpoint});
+        let id = BASE64.encode(rand::random::<[u8; 32]>());
+        let ready = json!({"type":"privateReady","endpoint":id});
         connection.private = Some(Endpoint {
-            id: endpoint,
-            device,
+            id,
+            public_key,
             watched: HashSet::new(),
             accepted: HashMap::new(),
         });
@@ -565,37 +512,7 @@ impl Sessions {
     }
 
     pub(super) fn private_changed(&self, owner: &str, removed: Option<&str>) {
-        self.notify_private(
-            owner,
-            &json!({"type":"privateEndpointsChanged","playerUuid":owner,"removed":removed}),
-        );
-    }
-
-    pub(super) fn identity_committed(&mut self, owner: &str, approved: &[String], reset: bool) {
-        let mut removed = Vec::new();
-        if let Some(sockets) = self.confirmed_by_player.get(owner) {
-            for socket in sockets {
-                if let Some(connection) = self.connections.get_mut(socket)
-                    && connection
-                        .private
-                        .as_ref()
-                        .is_some_and(|endpoint| reset || !approved.contains(&endpoint.device))
-                    && let Some(endpoint) = connection.private.take()
-                {
-                    removed.push(endpoint.id);
-                }
-            }
-        }
-        for endpoint in removed {
-            self.private_changed(owner, Some(&endpoint));
-        }
-        self.notify_private(
-            owner,
-            &json!({"type":"privateIdentityChanged","playerUuid":owner}),
-        );
-    }
-
-    fn notify_private(&self, owner: &str, frame: &Value) {
+        let frame = json!({"type":"privateEndpointsChanged","playerUuid":owner,"removed":removed});
         for connection in self.connections.values() {
             let State::Authorized(lease) = &*connection.state.borrow() else {
                 continue;
@@ -697,26 +614,17 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
-    use super::super::identity::tests::{device, signed};
     use super::*;
     use crate::domains::chat::web::test_support::{grant, open_chat};
     use mik_protocol::wire::AccountPolicy;
     use std::net::Ipv4Addr;
 
     fn login<'a>(web: &'a WebChat, player: &str) -> (Registration<'a>, Arc<Lease>) {
-        login_at(web, player, now() - 1_000)
-    }
-
-    fn login_at<'a>(
-        web: &'a WebChat,
-        player: &str,
-        authenticated_at: i64,
-    ) -> (Registration<'a>, Arc<Lease>) {
         let login = Uuid::new_v4().to_string();
         let socket = web.register(Ipv4Addr::LOCALHOST.into(), &login).unwrap();
         let mut authority = grant(&socket, &login, now());
         authority.player_uuid = player.to_owned();
-        authority.authenticated_at = authenticated_at;
+        authority.authenticated_at = now() - 301_000;
         web.authorize(authority, &AccountPolicy::default(), false, now());
         web.confirm(&socket.id);
         let State::Authorized(lease) = socket.state.borrow().clone() else {
@@ -738,40 +646,22 @@ mod tests {
         lease: &Arc<Lease>,
         byte: u8,
     ) -> (String, mpsc::Receiver<Packet>) {
-        let endpoint = BASE64.encode([byte; 32]);
         let mut output = socket.owner.open_private(socket).unwrap();
-        let result = call(
-            socket,
-            lease,
-            &json!({
-                "type":"privateRegister","endpoint":endpoint,"device":device(byte),
-            }),
-        )
-        .await;
+        let result = call(socket, lease, &registration(byte)).await;
         assert_eq!(result["type"], "privateReady");
         assert_eq!(
             output.try_recv().unwrap().frame["type"],
             "privateEndpointsChanged"
         );
-        (endpoint, output)
+        (result["endpoint"].as_str().unwrap().to_owned(), output)
     }
 
     fn drain(output: &mut mpsc::Receiver<Packet>) {
         while output.try_recv().is_ok() {}
     }
 
-    fn publish(owner: &str, version: u64, root: u8, devices: &[u8], reset: bool) -> Value {
-        json!({
-            "type":"privateIdentityPublish", "requestId":Uuid::new_v4(),
-            "manifest":signed(owner, version, root, devices), "reset":reset
-        })
-    }
-
-    async fn expect_published(socket: &Registration<'_>, lease: &Arc<Lease>, frame: Value) {
-        assert_eq!(
-            call(socket, lease, &frame).await["type"],
-            "privateIdentityPublished"
-        );
+    fn registration(byte: u8) -> Value {
+        json!({"type":"privateRegister","publicKey":BASE64.encode([byte; PUBLIC_KEY_BYTES])})
     }
 
     #[tokio::test]
@@ -783,16 +673,19 @@ mod tests {
         let (alice, a) = login(&web, &owner);
         let (bob, b) = login(&web, &peer);
         let (sibling, c) = login(&web, &peer);
-        expect_published(&alice, &a, publish(&owner, 1, 9, &[1], false)).await;
-        expect_published(&bob, &b, publish(&peer, 1, 8, &[2], false)).await;
-        expect_published(&bob, &b, publish(&peer, 2, 8, &[2, 3], false)).await;
         let (sender, mut out_a) = register(&alice, &a, 1).await;
         let (first, mut out_b) = register(&bob, &b, 2).await;
         let (second, mut out_c) = register(&sibling, &c, 3).await;
         let id = Uuid::new_v4().to_string();
         let lookup = json!({"type":"privateEndpoints","requestId":id,"targetUuid":peer});
         let directory = call(&alice, &a, &lookup).await;
-        assert_eq!(directory["endpoints"].as_array().unwrap().len(), 3);
+        let listed = directory["endpoints"].as_array().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().any(|entry| {
+            entry["endpoint"] == second
+                && entry["playerUuid"] == peer
+                && entry["publicKey"] == registration(3)["publicKey"]
+        }));
         drain(&mut out_b);
         let wrap = |endpoint: &str| {
             json!({
@@ -835,6 +728,10 @@ mod tests {
             let delivered = output.try_recv().unwrap().frame;
             assert_eq!(delivered["type"], "privateMessage");
             assert_eq!(delivered["order"], accepted["order"]);
+            assert_eq!(
+                delivered["sender"]["publicKey"],
+                registration(1)["publicKey"]
+            );
             assert_eq!(delivered["manifest"].as_array().unwrap().len(), 2);
         }
         assert!(
@@ -849,15 +746,16 @@ mod tests {
             call(&alice, &a, &changed).await["error"],
             "private_request_conflict"
         );
-        expect_published(&bob, &b, publish(&peer, 3, 8, &[2], false)).await;
+        web.revoke(vec![c.grant.session_ref.clone()]);
+        assert_eq!(
+            call(&sibling, &c, &registration(3)).await["error"],
+            "authorization_expired"
+        );
+        drop(sibling);
         assert_eq!(out_a.try_recv().unwrap().frame["removed"], second);
         assert_eq!(
             out_b.try_recv().unwrap().frame["type"],
             "privateEndpointsChanged"
-        );
-        assert_eq!(
-            out_a.try_recv().unwrap().frame["type"],
-            "privateIdentityChanged"
         );
         assert_eq!(
             call(&alice, &a, &lookup).await["endpoints"]
@@ -866,67 +764,29 @@ mod tests {
                 .len(),
             2
         );
-        let revoked = json!({"type":"privateRegister","endpoint":second,"device":device(3)});
-        assert_eq!(
-            call(&sibling, &c, &revoked).await["error"],
-            "private_device_unapproved"
-        );
     }
 
     #[tokio::test]
-    async fn identity_updates_use_the_authenticated_owner_and_a_single_current_version() {
+    async fn private_registration_uses_the_connection_lease_and_a_single_public_key() {
         let (_dir, web) = open_chat().await;
         let owner = Uuid::new_v4().to_string();
         let stranger = Uuid::new_v4().to_string();
-        let (old, old_lease) = login_at(&web, &owner, now() - 301_000);
-        let (fresh, fresh_lease) = login(&web, &owner);
-        let foreign = publish(&stranger, 1, 5, &[1], false);
+        let (socket, lease) = login(&web, &owner);
+        let (_other_socket, other_lease) = login(&web, &stranger);
         assert_eq!(
-            call(&old, &old_lease, &foreign).await["error"],
-            "private_identity_invalid"
+            call(&socket, &other_lease, &registration(1)).await["error"],
+            "authorization_expired"
         );
+        let invalid_key = json!({"type":"privateRegister","publicKey":"short"});
         assert_eq!(
-            call(&old, &old_lease, &publish(&owner, 1, 5, &[1], false)).await["type"],
-            "privateIdentityPublished"
+            call(&socket, &lease, &invalid_key).await["error"],
+            "invalid_endpoint"
         );
-        let change = publish(&owner, 2, 5, &[1, 2], false);
-        let other = publish(&owner, 2, 5, &[1, 3], false);
-        let (one, two) = tokio::join!(
-            call(&old, &old_lease, &change),
-            call(&fresh, &fresh_lease, &other)
-        );
-        let mut replies = [one["type"].as_str().unwrap(), two["type"].as_str().unwrap()];
-        replies.sort_unstable();
-        assert_eq!(replies, ["error", "privateIdentityPublished"]);
+        let (id, _output) = register(&socket, &lease, 1).await;
+        assert!(encoded(&id, 32));
         assert_eq!(
-            if one["type"] == "error" {
-                one["error"].clone()
-            } else {
-                two["error"].clone()
-            },
-            "private_identity_conflict"
+            call(&socket, &lease, &registration(2)).await["error"],
+            "invalid_endpoint"
         );
-
-        let reset = publish(&owner, 3, 7, &[2], true);
-        assert_eq!(
-            call(&old, &old_lease, &reset).await["error"],
-            "reauthentication_required"
-        );
-        assert_eq!(
-            call(&fresh, &fresh_lease, &reset).await["type"],
-            "privateIdentityPublished"
-        );
-        let request_id = Uuid::new_v4().to_string();
-        let read = call(
-            &old,
-            &old_lease,
-            &json!({
-                "type":"privateIdentityRead", "requestId":request_id, "owners":[owner, stranger],
-            }),
-        )
-        .await;
-        assert_eq!(read["requestId"], request_id);
-        assert_eq!(read["entries"][0]["manifest"], reset["manifest"]);
-        assert!(read["entries"][1]["manifest"].is_null());
     }
 }

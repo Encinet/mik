@@ -39,7 +39,7 @@ type Socket = WebSocketStream<TcpStream>;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;
 const PATH: &str = "/ws";
-const VERSION: &str = "2026-12-04-5";
+const VERSION: &str = "2026-12-05-1";
 const ACCEPTS_PER_SECOND: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 

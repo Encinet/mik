@@ -72,7 +72,7 @@ impl WebSocket {
             )
         })?;
         let identity = spawn_blocking(move || Identity::open(&config.ml_dsa_key)).await??;
-        let chat = WebChat::open(chat, game, config.control_token, &config.identities).await?;
+        let chat = WebChat::new(chat, game, config.control_token)?;
         eprintln!("mikd Web chat public key: {}", identity.public_key());
         Ok(Self {
             bound,

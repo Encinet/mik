@@ -1,8 +1,6 @@
 import { browserChatEnvironment, ChatSession } from 'mikweb-chat/chat-session';
 import { ChatTransport } from 'mikweb-chat/chat-transport';
 import { PrivateSession } from 'mikweb-chat/chat-private-session';
-import { encode } from 'mikweb-chat/chat-keys';
-import { loadChatPqc } from 'mikweb-chat/pqc-runtime';
 
 const assert = {
   ok(value, message) { if (!value) throw Error(message ?? 'Expected a truthy value'); },
@@ -392,8 +390,8 @@ try {
     await waitFor(() => owner.registeredEndpoints > 0 && staff[0].registeredEndpoints > 0 &&
       events.findLast(e => e.type === 'presence')?.players
         .some(p => p.playerUuid === WRITER && p.webConnections > 0), 'Both authorized web endpoints registered');
-    const encrypted = (stream, request) => stream.find(e => e.type === 'message' && e.message.encrypted &&
-      e.message.id === 'private:' + OWNER + ':' + request)?.message;
+    const encrypted = (stream, request, sender = OWNER) => stream.find(e => e.type === 'message' &&
+      e.message.encrypted && e.message.id === 'private:' + sender + ':' + request)?.message;
     const coldStart = performance.now();
     const coldUplink = owner.privateUplink;
     const sent = session.send(target, secret);
@@ -437,8 +435,7 @@ try {
     const secondPost = nextSender.session.send(target, '首次握手');
     assert.ok(firstPost.ok && secondPost.ok);
     await waitFor(() => encrypted(writer.events, firstPost.requestId) &&
-      writer.events.some(e => e.type === 'message' && e.message.encrypted &&
-        e.message.id === 'private:' + OTHER + ':' + secondPost.requestId),
+      encrypted(writer.events, secondPost.requestId, OTHER),
       () => 'Independent sender sessions did not both deliver: ' + JSON.stringify([events, ...staff.map(client => client.events)]
         .map(stream => stream.filter(e => e.type === 'error').slice(-4))));
     for (const [sender, post] of [[owner, firstPost], [nextSender, secondPost]]) {
@@ -450,13 +447,6 @@ try {
       uplinkJsonBytes: owner.privateUplink - warmUplink };
     assert.ok(cold.uplinkJsonBytes > warm.uplinkJsonBytes);
     console.log('PRIVATE_SAMPLE ' + JSON.stringify({ cold, warm }));
-
-    // Read both participants from mikd and confirm the actual contact fingerprint.
-    const own = await session.privateIdentity({ type: 'devices' });
-    assert.ok(own.approved && own.manage && own.record);
-    const pinned = await writer.session.privateIdentity({ type: 'contact', owner: OWNER, fingerprint: own.record.root });
-    assert.equal(pinned.pin, 'verified');
-
 
     // Stop consumption of the next history record and observe live delivery before releasing it.
     const paused = Promise.withResolvers();
@@ -484,28 +474,28 @@ try {
     assert.deepEqual(messages[0], messages[1]);
     assert.equal(messages[0].content.map(part => part.text).join(''), 'management broadcast '.repeat(12).trim());
 
-    const pqc = await loadChatPqc();
-    const extra = [];
-    for (let index = 0; index < 7; index++) {
-      const signer = pqc.openSigner(crypto.getRandomValues(new Uint8Array(32)));
-      extra.push(encode(signer.publicKey));
-      signer.close();
+    const secondWriter = browser(WRITER);
+    try {
+      secondWriter.session.retry();
+      await secondWriter.online;
+      await waitFor(() => secondWriter.registeredEndpoints === 1, 'A newly authorized connection should register automatically');
+      const fromSecondWriter = secondWriter.session.send(
+        { channel: 'private', targetUuid: OTHER, name: 'Other' },
+        '新浏览器直接发信',
+      );
+      assert.ok(fromSecondWriter.ok);
+      await waitFor(() => secondWriter.events.some(event => event.type === 'privateReceipt' &&
+        event.requestId === fromSecondWriter.requestId), 'The new connection should obtain a verified receipt');
+      const reply = nextSender.session.send(target, '两台已登录浏览器都能收到这条私聊');
+      assert.ok(reply.ok);
+      await waitFor(() => [writer, secondWriter].every(client => encrypted(client.events, reply.requestId, OTHER)),
+        () => 'Both connections should decrypt the reply. ' + JSON.stringify(
+          [nextSender, writer, secondWriter].map(client => client.events.filter(event =>
+            event.type === 'error' || event.requestId === reply.requestId).slice(-4)),
+        ));
+    } finally {
+      secondWriter.session.stop();
     }
-    for (const [index, key] of extra.entries()) {
-      await session.privateIdentity({ type: 'approveDevice', version: own.record.version + index, key });
-    }
-    const full = await session.privateIdentity({ type: 'devices' });
-    assert.equal(full.devices.length, 8, 'The maximum-sized signed manifest must fit in an authenticated record');
-    await session.privateIdentity({ type: 'revokeDevice', version: full.record.version, key: extra[0] });
-    const remaining = await session.privateIdentity({ type: 'devices' });
-    assert.equal(remaining.devices.length, 7);
-    assert.ok(!remaining.devices.some(device => device.key === extra[0]));
-    await session.privateIdentity({ type: 'recoverRoot', version: remaining.record.version });
-    const recovered = await session.privateIdentity({ type: 'devices' });
-    assert.equal(recovered.devices.length, 1);
-    assert.ok(recovered.approved && recovered.record.root !== own.record.root);
-    const changed = await writer.session.privateIdentity({ type: 'contact', owner: OWNER });
-    assert.equal(changed.pin, 'changed');
   } finally {
     for (const client of staff) client.session.stop();
   }

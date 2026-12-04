@@ -11,13 +11,11 @@ pub(super) async fn open_chat() -> (tempfile::TempDir, Arc<WebChat>) {
         .await
         .unwrap();
     let chat = Arc::new(ChatService::new(history, None));
-    let web = WebChat::open(
+    let web = WebChat::new(
         chat,
         Arc::default(),
         zeroize::Zeroizing::new("fixture-control".into()),
-        &directory.path().join("identities.db"),
     )
-    .await
     .unwrap();
     (directory, web)
 }

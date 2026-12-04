@@ -8,7 +8,7 @@ MIK 由 Paper 插件与 Linux 上的 `mikd` 组成。本页说明代码归属和
 
 | 领域 | `mikd` | Paper 或网站 |
 | --- | --- | --- |
-| [聊天与社交](chat.md) | 解析自动链接和跨端提及，接纳、保存并分发共享消息，管理网页、QQ 和 Matrix 会话及网页私聊设备清单 | Paper 管理游戏内权限、受众、投递和提醒。MikWeb 管理界面、本机历史及私聊私钥。[网页聊天](web-chat.md) |
+| [聊天与社交](chat.md) | 解析自动链接和跨端提及，接纳、保存并分发共享消息，管理网页、QQ 和 Matrix 会话及网页私聊端点 | Paper 管理游戏内权限、受众、投递和提醒。MikWeb 管理界面、本机历史及私聊私钥。[网页聊天](web-chat.md) |
 | [账号与身份](account-security.md) | 外部绑定、成员证据与网页登录确认 | Paper 保管游戏密码并执行准入；MikData 管理网站账号、Passkey 与会话 |
 | [社区治理](governance.md) | 规则、名册、任期、投票与待交付权限 | Paper 上报游戏事实，执行并确认 LuckPerms 变更 |
 | [公告](announcements.md) | 最近更新日志与 HTTP 读取 | Paper 主菜单预览和日志浏览 |

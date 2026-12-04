@@ -89,10 +89,9 @@ pub(super) async fn live(
             }
             Some(packet) = private.recv() => {
                 let viewer = &lease.grant.player_uuid;
-                let own_identity = packet.peer == *viewer
-                    && matches!(packet.frame["type"].as_str(),
-                        Some("privateIdentityChanged" | "privateEndpointsChanged"));
-                if own_identity {
+                let own_endpoint_change = packet.peer == *viewer
+                    && packet.frame["type"] == "privateEndpointsChanged";
+                if own_endpoint_change {
                     if session.state.borrow().permits_reply(&lease, now()) {
                         output.json(&packet.frame).await?;
                     }

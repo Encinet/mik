@@ -20,8 +20,7 @@ const bundle = await Bun.build({
   tsconfig: join(web, 'tsconfig.json'),
   plugins: [{ name: 'paired-client', setup(build) {
     build.onResolve({ filter: /^mikweb-chat\// }, ({ path }) => ({
-      path: path === 'mikweb-chat/pqc-runtime' ? join(web, 'src/modules/chat/wasm/chat-pqc.ts')
-        : join(web, 'src/modules/chat/lib/connection', path.slice('mikweb-chat/'.length) + '.ts'),
+      path: join(web, 'src/modules/chat/lib/connection', path.slice('mikweb-chat/'.length) + '.ts'),
     }));
   } }],
 });
