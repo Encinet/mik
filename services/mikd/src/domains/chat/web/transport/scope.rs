@@ -1,7 +1,6 @@
 use super::super::session::{Lease, Registration, State, WebChat};
 use super::{Result, invalid};
 use crate::domains::chat::{now, presence::GameView};
-use futures_util::FutureExt;
 use std::{future::Future, sync::Arc, time::Duration};
 
 pub(super) fn permits_delivery(
@@ -49,10 +48,6 @@ pub(super) async fn guard_write(
     write: impl Future<Output = Result<()>>,
     ended: impl Future<Output = ()>,
 ) -> Result<()> {
-    let mut write = std::pin::pin!(write);
-    if let Some(result) = write.as_mut().now_or_never() {
-        return result;
-    }
     tokio::select! {
         biased;
         () = ended => Err(invalid()),
@@ -64,16 +59,28 @@ pub(super) async fn guard_write(
 mod tests {
     use super::*;
     use crate::domains::chat::web::test_support::{grant, open_chat};
+    use futures_util::FutureExt;
     use mik_protocol::wire::{AccountPolicy, ChatGamePeer, ChatPlayer};
     use std::{future::pending, net::Ipv4Addr};
+
+    #[tokio::test]
+    async fn ended_authority_precedes_even_an_immediately_writable_record() {
+        let write = async { panic!("revoked write was polled") };
+        assert!(guard_write(write, std::future::ready(())).await.is_err());
+    }
 
     #[tokio::test]
     async fn a_flow_controlled_write_survives_unrelated_roster_changes_and_stops_on_lost_visibility()
      {
         let (_directory, web) = open_chat().await;
-        let session = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let session = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
         let at = now();
-        web.authorize(grant(&session, at), &AccountPolicy::default(), false, at);
+        web.authorize(
+            grant(&session, "login", at),
+            &AccountPolicy::default(),
+            false,
+            at,
+        );
         let State::Authorized(lease) = session.state.borrow().clone() else {
             panic!("missing initial lease")
         };

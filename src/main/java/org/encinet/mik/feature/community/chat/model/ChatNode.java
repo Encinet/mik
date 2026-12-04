@@ -13,7 +13,7 @@ import java.util.UUID;
 
 /** One platform-neutral semantic run in processed chat content. */
 public sealed interface ChatNode permits ChatNode.Text, ChatNode.Reference,
-        ChatNode.PendingMention, ChatNode.Item, ChatNode.Placeholder {
+        ChatNode.Item, ChatNode.Placeholder {
 
     String visibleText();
 
@@ -65,15 +65,13 @@ public sealed interface ChatNode permits ChatNode.Text, ChatNode.Reference,
 
         public sealed interface Target permits Link, Person, Audience { }
 
-        public record Link(URI uri, boolean automatic) implements Target {
+        public record Link(URI uri, boolean automatic, String resource) implements Target {
+            public Link(URI uri, boolean automatic) { this(uri, automatic, ""); }
             public Link {
-                uri = canonicalUri(uri);
-            }
-
-            public static URI canonicalUri(URI target) {
-                String ascii = safeLinkUri(target).toASCIIString();
+                String ascii = safeLinkUri(uri).toASCIIString();
                 if (ascii.length() > 2048) throw new IllegalArgumentException("chat link is too long");
-                return URI.create(ascii);
+                uri = URI.create(ascii);
+                resource = Objects.requireNonNullElse(resource, "");
             }
         }
 
@@ -88,17 +86,6 @@ public sealed interface ChatNode permits ChatNode.Text, ChatNode.Reference,
         }
 
         public enum Audience implements Target { INSTANCE }
-    }
-
-    /** A recognized lookup, rendered as plain text until mikd admits a target. */
-    record PendingMention(List<Text> runs, String playerName) implements ChatNode {
-        public PendingMention {
-            runs = checkedLabel(runs);
-            Objects.requireNonNull(playerName, "playerName");
-        }
-
-        @Override public String visibleText() { return labelText(runs); }
-        @Override public ChatStyle style() { return ChatStyle.EMPTY; }
     }
 
     record Item(

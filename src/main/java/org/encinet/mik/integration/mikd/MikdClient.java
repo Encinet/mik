@@ -9,6 +9,8 @@ import org.encinet.mik.protocol.AssistantResult;
 import org.encinet.mik.protocol.ChatCommand;
 import org.encinet.mik.protocol.ChatPoll;
 import org.encinet.mik.protocol.ChatPublication;
+import org.encinet.mik.protocol.ChatResolution;
+import org.encinet.mik.protocol.ChatResolved;
 import org.encinet.mik.protocol.ChatWebRoster;
 import org.encinet.mik.protocol.ConnectionRole;
 import org.encinet.mik.protocol.ConsoleRegistration;
@@ -55,7 +57,7 @@ import java.util.function.Function;
 public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable {
     private static final List<String> BASE_CAPABILITIES = List.of("status.v1", "paper-state.v1");
     private static final String ASSISTANT_TURNS = "assistant-turns.v9";
-    private static final String CHAT_MESSAGES = "chat-messages.v1";
+    private static final String CHAT_MESSAGES = "chat-messages.v3";
     private static final String LOGIN_RECEIPT = "web-login-receipt.v1";
     private static final String GOVERNANCE_DELIVERY = "governance-delivery.v1";
     private static final String CONSOLE = "console.v1";
@@ -115,6 +117,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
         control.worker.start();
         general.worker.start();
         paperState.worker.start();
+        chatUplink.worker.start();
     }
 
     SocketChannel openMusicChannel() throws IOException {
@@ -196,10 +199,28 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
     }
 
     @Override
-    public synchronized CompletableFuture<Void> publishChat(ChatPublication publication, BooleanSupplier authorized) {
-        if (started && !closed && chatUplink.worker.getState() == Thread.State.NEW) chatUplink.worker.start();
-        var request = Request.newBuilder().setChat(ChatCommand.newBuilder().setPublish(publication)).build();
-        return mapResponse(chatUplink.submit(request, authorized), _ -> null);
+    public BooleanSupplier chatConnection() {
+        SocketChannel connection = chatUplink.ready;
+        return () -> connection != null && connection == chatUplink.ready && connection.isOpen()
+                && !chatUplink.missingWorkflows.contains(CHAT_MESSAGES);
+    }
+
+    @Override
+    public CompletableFuture<Void> publishChat(ChatPublication publication, BooleanSupplier authorized) {
+        return mapResponse(submitChat(ChatCommand.newBuilder().setPublish(publication), authorized), _ -> null);
+    }
+
+    @Override
+    public CompletableFuture<ChatResolved> resolveChat(ChatResolution request, BooleanSupplier authorized) {
+        return mapResponse(submitChat(ChatCommand.newBuilder().setResolve(request), authorized),
+                response -> response.getChat().getResolved());
+    }
+
+    private CompletableFuture<Exchange> submitChat(ChatCommand.Builder command, BooleanSupplier authorized) {
+        var connection = chatConnection();
+        if (!connection.getAsBoolean()) return CompletableFuture.failedFuture(new NotSubmitted("Chat uplink disconnected"));
+        return chatUplink.submit(Request.newBuilder().setChat(command).build(),
+                () -> connection.getAsBoolean() && authorized.getAsBoolean());
     }
 
     @Override
@@ -292,6 +313,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
         boolean matches = switch (command.getOperationCase()) {
             case PUBLISH -> chat.hasPublishedId() && chat.getPublishedId().equals(command.getPublish().getMessageId());
             case POLL -> chat.hasDeliveries();
+            case RESOLVE -> chat.hasResolved() && chat.getResolved().getGroupsCount() == command.getResolve().getGroupsCount();
             case OPERATION_NOT_SET -> false;
         };
         if (!matches) throw new IOException("Mismatched mikd chat reply");
@@ -352,6 +374,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
         private int queuedBytes;
         private Pending active;
         private volatile SocketChannel channel;
+        private volatile SocketChannel ready;
         private volatile boolean stopped;
         private volatile List<String> missingWorkflows = List.of();
         private String session = "";
@@ -468,6 +491,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
                         synchronized (this) {
                             failed = active;
                         }
+                        disconnect();
                         if (failed != null) {
                             if (failed.writeAttempted) failed.result.completeExceptionally(error);
                             else {
@@ -476,7 +500,6 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
                                 failed.result.completeExceptionally(unsent);
                             }
                         }
-                        disconnect();
                         if (!closed && !stopped) {
                             try { Thread.sleep(backoff); }
                             catch (InterruptedException interrupted) { break; }
@@ -559,6 +582,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
                 var capabilities = welcome.getWelcome().getCapabilitiesList();
                 missingWorkflows = WORKFLOWS.stream().filter(name -> !capabilities.contains(name)).toList();
                 session = welcome.getSessionId();
+                ready = opened;
                 requestId = 0;
                 lastState = null;
                 webRoster = ChatWebRoster.getDefaultInstance();
@@ -601,6 +625,7 @@ public final class MikdClient implements RequestPort, ConsolePort, AutoCloseable
 
         private synchronized void disconnect() {
             SocketChannel current = channel;
+            ready = null;
             channel = null;
             if (current != null) closeChannel(current);
         }

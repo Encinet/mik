@@ -4,10 +4,7 @@ use crate::domains::{
         BodyInput, Committed, ConversationAddress, HistoryError, HistoryStore, NativeEvent,
         history::{Admission, Append, Audience, SyncRequest},
         link_uri, links, mentioned_person,
-        model::{
-            Channel, Destination, binding_key, destination, external_principal, player_snapshot,
-            text_part,
-        },
+        model::{Channel, binding_key, external_principal, player_snapshot, text_part},
     },
     community::CommunityStore,
 };
@@ -116,6 +113,7 @@ async fn web_receipt_and_history_share_the_normalized_body() {
     let mut live = chat.subscribe();
     chat.project_game(Some(Vec::new()));
     let post = || WebPost {
+        game_sessions: None,
         sender: ChatPlayer {
             id: sender.clone(),
             name: "Alice".into(),
@@ -145,7 +143,6 @@ async fn web_receipt_and_history_share_the_normalized_body() {
                 viewer: sender,
                 staff: false,
                 channel: Channel::Public,
-                target: None,
             },
             since: None,
             continuation: None,
@@ -392,10 +389,18 @@ async fn bind_bob(chat: &mut ChatService, directory: &tempfile::TempDir) -> Arc<
     store
 }
 
-#[tokio::test]
-async fn paper_only_completes_public_candidates_and_keeps_the_visible_label_and_style() {
-    use mik_protocol::wire::{ChatTextStyle, ChatVisibility};
+fn resolve_request(runs: Vec<ChatTextRun>) -> mik_protocol::wire::ChatResolution {
+    mik_protocol::wire::ChatResolution {
+        author: Some(player(ALICE, "Alice")),
+        destination: Some(super::super::model::room(Room::Public)),
+        groups: vec![mik_protocol::wire::ChatTextGroup { runs }],
+        ..Default::default()
+    }
+}
 
+#[tokio::test]
+async fn paper_resolution_precedes_publication_and_uses_the_scoped_cross_platform_directory() {
+    use mik_protocol::wire::{ChatTextStyle, ChatVisibility};
     let (directory, mut chat) = chat_fixture().await;
     let store = bind_bob(&mut chat, &directory).await;
     chat.project_game(Some(Vec::new()));
@@ -404,77 +409,155 @@ async fn paper_only_completes_public_candidates_and_keeps_the_visible_label_and_
         bold: true,
         ..Default::default()
     });
+    let mut request = resolve_request(vec![
+        ChatTextRun {
+            text: "@ b".into(),
+            style: None,
+        },
+        ChatTextRun {
+            text: "Ob".into(),
+            style,
+        },
+        ChatTextRun {
+            text: " MC-123 @all".into(),
+            style: None,
+        },
+    ]);
+    request.allow_broadcast = true;
+    let mut groups = chat.resolve_paper(request.clone()).unwrap().groups;
+    assert!(
+        live.try_recv().is_err(),
+        "previews must have no delivery side effects"
+    );
+    let body = groups.pop().unwrap();
+    let mention = body.parts[0]
+        .content
+        .as_ref()
+        .and_then(mentioned_person)
+        .unwrap();
+    assert_eq!(player_snapshot(mention).unwrap().id, BOB);
+    let Some(Content::Reference(reference)) = &body.parts[0].content else {
+        unreachable!()
+    };
+    assert_eq!(reference.runs[1].style, style);
+    assert_eq!(
+        link_uri(body.parts[2].content.as_ref().unwrap()),
+        Some("https://mojira.dev/MC-123")
+    );
+    assert!(
+        matches!(&body.parts.last().unwrap().content, Some(Content::Reference(r)) if matches!(r.target, Some(ReferenceTarget::Audience(_))))
+    );
     let publication = ChatPublication {
         message_id: "paper-mention".into(),
         subject: Some(Subject::Post(Post {
-            author: Some(player(ALICE, "Alice")),
+            author: request.author.clone(),
             destination: Some(post::Destination::Room(Room::Public.into())),
-            parts: vec![
-                post::Part {
-                    input: Some(post::part::Input::Resolved(text("@bob "))),
-                },
-                post::Part {
-                    input: Some(post::part::Input::PlayerMention(
-                        post::part::PlayerMention {
-                            player_name: "bOb".into(),
-                            runs: vec![
-                                ChatTextRun {
-                                    text: "@ b".into(),
-                                    style: None,
-                                },
-                                ChatTextRun {
-                                    text: "Ob".into(),
-                                    style,
-                                },
-                            ],
-                        },
-                    )),
-                },
-            ],
+            body: Some(body.clone()),
         })),
         ..Default::default()
     };
-    chat.publish_paper(publication.clone()).await.unwrap();
-
-    let event = live.try_recv().unwrap();
-    let record = event.entry.record.as_ref().unwrap();
-    assert_eq!(record.platform, "game");
-    let Some(Kind::User(user)) = &record.kind else {
-        panic!("expected post")
-    };
-    let parts = &user.body.as_ref().unwrap().parts;
-    assert_eq!(parts[0], text("@bob "));
-    let Some(Content::Reference(mention)) = &parts[1].content else {
-        panic!("expected player mention")
-    };
-    assert_eq!(
-        mention.runs,
-        [
-            ChatTextRun {
-                text: "@ b".into(),
-                style: None
-            },
-            ChatTextRun {
-                text: "Ob".into(),
-                style
-            },
-        ]
-    );
-    assert!(matches!(&mention.target,
-        Some(ReferenceTarget::Person(person)) if player_snapshot(person).is_some_and(|player| player.id == BOB)
-    ));
-    let mut restricted = publication;
-    restricted.message_id = "restricted-mention".into();
-    restricted.visibility_limit = Some(ChatVisibility {
+    chat.publish_paper(publication).await.unwrap();
+    assert_eq!(post_body(&live.try_recv().unwrap()), &body);
+    request.allow_broadcast = false;
+    request.visibility_limit = Some(ChatVisibility {
         player_ids: vec![ALICE.into()],
     });
-    chat.publish_paper(restricted).await.unwrap();
-    let event = live.try_recv().unwrap();
-    assert!(event.public_post().is_none());
-    let parts = &post_body(&event).parts;
-    assert_eq!(parts, &[text("@bob "), text("@ b"), text_part("Ob", style)]);
+    let restricted = chat.resolve_paper(request).unwrap().groups.pop().unwrap();
+    assert_eq!(restricted.parts[0], text("@ b"));
+    assert_eq!(restricted.parts[1], text_part("Ob", style));
+    assert!(restricted.parts.iter().all(|part| !matches!(&part.content, Some(Content::Reference(r)) if !matches!(r.target, Some(ReferenceTarget::Link(_))))));
     chat.close().await.unwrap();
     store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn online_mentions_match_the_longest_visible_unique_name_in_the_original_text() {
+    use mik_protocol::wire::ChatVisibility;
+    let (_directory, chat) = chat_fixture().await;
+    for (first, second, text, expected) in [
+        (
+            "Alex",
+            "Alex小明",
+            "问问@Alex小明你好",
+            Some((OTHER, "@Alex小明")),
+        ),
+        (
+            "Alex",
+            "Alex Smith",
+            "@ aLeX sMiTh!",
+            Some((OTHER, "@ aLeX sMiTh")),
+        ),
+        ("I", "Other", "@İ！", Some((BOB, "@İ"))),
+        ("I", "ı", "@İ", None),
+        ("Σ", "Other", "@ς", Some((BOB, "@ς"))),
+        ("𐐀", "Other", "𠀀@𐐨𠀀", Some((BOB, "@𐐨"))),
+        (
+            "Bob",
+            "Other",
+            "mail@Bob.invalid https://example.org/@Bob",
+            None,
+        ),
+    ] {
+        chat.project_game(Some(vec![test_peer(BOB, first), test_peer(OTHER, second)]));
+        let req = resolve_request(vec![ChatTextRun {
+            text: text.into(),
+            style: None,
+        }]);
+        let body = chat.resolve_paper(req).unwrap().groups.pop().unwrap();
+        let owners: Vec<_> = body
+            .parts
+            .iter()
+            .filter_map(|part| {
+                let Content::Reference(reference) = part.content.as_ref()? else {
+                    return None;
+                };
+                let ReferenceTarget::Person(person) = reference.target.as_ref()? else {
+                    return None;
+                };
+                Some((
+                    player_snapshot(person)?.id.as_str(),
+                    links::label_text(&reference.runs),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            owners,
+            expected
+                .into_iter()
+                .map(|(id, label)| (id, label.into()))
+                .collect::<Vec<_>>(),
+            "{text}"
+        );
+    }
+    let name = format!("{}𐐀", "a".repeat(62));
+    chat.project_game(Some(vec![test_peer(BOB, &name), test_peer(OTHER, &name)]));
+    let mut request = resolve_request(vec![ChatTextRun {
+        text: format!("@{}", name.to_lowercase()),
+        style: None,
+    }]);
+    request.visibility_limit = Some(ChatVisibility {
+        player_ids: vec![BOB.into()],
+    });
+    let body = chat.resolve_paper(request).unwrap().groups.pop().unwrap();
+    assert_eq!(
+        body.parts[0]
+            .content
+            .as_ref()
+            .and_then(mentioned_person)
+            .and_then(player_snapshot)
+            .unwrap()
+            .id,
+        BOB
+    );
+    chat.close().await.unwrap();
+}
+
+fn test_peer(id: &str, name: &str) -> ChatGamePeer {
+    ChatGamePeer {
+        player: Some(player(id, name)),
+        eligible: true,
+        ..Default::default()
+    }
 }
 
 fn post_body(event: &Committed) -> &ChatBody {
@@ -492,6 +575,7 @@ async fn public_web_and_native_posts_mention_bound_offline_players_by_account_na
     chat.project_game(Some(Vec::new()));
     let input = "你好@bOb在吗 https://example.org/@Bob @Bob:example.org @Bobé @Bob@server";
     let post = |request_id| WebPost {
+        game_sessions: None,
         sender: player(ALICE, "Alice"),
         staff: false,
         channel: Channel::Public,
@@ -586,6 +670,7 @@ async fn active_names_take_precedence_over_stale_bindings_in_every_ingress() {
     let source = "@Bob @Robert";
     chat.publish_web(
         WebPost {
+            game_sessions: None,
             sender: player(ALICE, "Alice"),
             staff: false,
             channel: Channel::Public,
@@ -619,29 +704,20 @@ async fn active_names_take_precedence_over_stale_bindings_in_every_ingress() {
         assert_eq!(targets, [OTHER, BOB]);
     }
 
-    // Even after the old Bob goes offline, a pending name cannot bypass its active owner.
+    // Paper input uses the same live owner as Web and native inputs.
     chat.project_game(Some(Vec::new()));
-    let publication = ChatPublication {
-        message_id: "pending".into(),
-        subject: Some(Subject::Post(Post {
-            author: Some(player(ALICE, "Alice")),
-            destination: Some(post::Destination::Room(Room::Public.into())),
-            parts: vec![post::Part {
-                input: Some(post::part::Input::PlayerMention(
-                    post::part::PlayerMention {
-                        player_name: "Bob".into(),
-                        runs: vec![ChatTextRun {
-                            text: "@Bob".into(),
-                            style: None,
-                        }],
-                    },
-                )),
-            }],
-        })),
-        ..Default::default()
-    };
-    chat.publish_paper(publication).await.unwrap();
-    assert_eq!(post_body(&live.try_recv().unwrap()).parts, [text("@Bob")]);
+    let request = resolve_request(vec![ChatTextRun {
+        text: "@Bob".into(),
+        style: None,
+    }]);
+    let resolved = chat.resolve_paper(request).unwrap().groups.pop().unwrap();
+    let owner = resolved.parts[0]
+        .content
+        .as_ref()
+        .and_then(mentioned_person)
+        .and_then(player_snapshot)
+        .unwrap();
+    assert_eq!(owner.id, OTHER);
     chat.close().await.unwrap();
     store.close().await.unwrap();
 }
@@ -659,9 +735,9 @@ fn private_publication(alice: &ChatPlayer, bob: &ChatPlayer) -> ChatPublication 
                 recipient: Some(bob.clone()),
                 require_remote_recipient: false,
             })),
-            parts: vec![post::Part {
-                input: Some(post::part::Input::Resolved(text("for Bob"))),
-            }],
+            body: Some(ChatBody {
+                parts: vec![text("for Bob")],
+            }),
         })),
         ..Default::default()
     }
@@ -678,7 +754,7 @@ fn direct(publication: &mut ChatPublication) -> &mut Direct {
 }
 
 #[tokio::test]
-async fn private_history_and_live_delivery_use_the_same_destination_and_intersect_visibility() {
+async fn private_live_delivery_intersects_visibility_and_has_no_history() {
     let (_directory, chat) = chat_fixture().await;
     let mut live = chat.subscribe();
     let alice = player(ALICE, "Alice");
@@ -711,20 +787,13 @@ async fn private_history_and_live_delivery_use_the_same_destination_and_intersec
                     viewer: viewer.into(),
                     staff: true,
                     channel: Channel::Private,
-                    target: None,
                 },
                 since: None,
                 continuation: None,
                 hidden: Vec::new(),
             })
-            .await
-            .unwrap();
-        assert_eq!(page.rows.len(), usize::from(expected));
-        if let Some(row) = page.rows.first() {
-            assert_eq!(row.expires_at, event.expires_at);
-            assert!(matches!(destination(&row.record).unwrap(),
-                Destination::Private { author, recipient } if *author == alice && *recipient == bob));
-        }
+            .await;
+        assert!(matches!(page, Err(HistoryError::Invalid(_))));
     }
     direct(&mut publication).require_remote_recipient = true;
     publication.message_id = "send".into();

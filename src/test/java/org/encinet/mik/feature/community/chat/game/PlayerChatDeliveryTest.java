@@ -78,13 +78,11 @@ class PlayerChatDeliveryTest {
             var event = event(alice, Set.of(alice, bob), text);
             f.primaryThread = false;
             f.chat.game().onChatRoute(event);
-            f.chat.game().onChatCommit(event);
-            assertFalse(event.isCancelled());
             assertTrue(event.viewers().contains(bob));
-            assertEquals(text, plain(event.message()));
             assertEquals(0, f.menuReads);
             f.primaryThread = true;
-            f.scheduled.removeFirst().run();
+            PaperChatEvents.finish(f.chat.game(), event);
+            assertTrue(f.received.get(bob.getUniqueId()).getFirst().endsWith(text));
             assertTrue(f.published.isEmpty());
             assertFalse(f.directory.gamePeers().stream().filter(peer -> peer.id().equals(alice.getUniqueId()))
                     .findFirst().orElseThrow().eligible());
@@ -99,7 +97,7 @@ class PlayerChatDeliveryTest {
             f.settings.setDelay(alice.getUniqueId(), ChatDelayOption.THREE_SECONDS);
             var event = event(alice, Set.of(alice, bob), "hello from the prison");
             f.chat.game().onChatRoute(event);
-            assertTrue(event.isCancelled());
+            PaperChatEvents.finish(f.chat.game(), event);
             f.delayed.getFirst().run();
             assertEquals(List.of("[Member] Alice [Tag] » hello from the prison"), f.received.get(bob.getUniqueId()));
             assertTrue(f.published.isEmpty());
@@ -112,19 +110,18 @@ class PlayerChatDeliveryTest {
             Player bob = f.game("Bob");
             var event = event(alice, Set.of(alice, bob), "hello");
             f.chat.game().onChatRoute(event);
-            f.namePrefix = "<red>[Changed] </red>";
-            assertEquals("[Member] Alice [Tag] » hello", plain(event.renderer().render(alice, alice.displayName(), event.message(), bob)));
-            f.chat.game().onChatCommit(event);
+            PaperChatEvents.finish(f.chat.game(), event);
+            assertEquals("[Member] Alice [Tag] » hello", f.received.get(bob.getUniqueId()).getFirst());
             assertEquals(ChatSender.minecraft(alice.getUniqueId(), "Alice"), f.published.getFirst().sender());
 
             f.namePrefix = "<gold>[Member] </gold>";
             f.web(alice.getUniqueId(), ChatChannel.PUBLIC, null, "hello");
-            assertEquals(List.of("[Web] [Member] Alice [Tag] » hello"), f.received.get(bob.getUniqueId()));
-            assertEquals(f.received.get(bob.getUniqueId()), f.console);
+            assertEquals("[Web] [Member] Alice [Tag] » hello", f.received.get(bob.getUniqueId()).getLast());
+            assertEquals(List.of("[Web] [Member] Alice [Tag] » hello"), f.console);
         }
     }
 
-    @Test void nativeAsyncChatOnlyUsesPreparedGameStateForInputAndPresentation() throws Exception {
+    @Test void nativeAsyncRoutingLeavesInventoryAndPresentationToTheMainThread() throws Exception {
         try (Fixture f = new Fixture()) {
             Player alice = f.game("Alice");
             Player bob = f.game("Bob");
@@ -141,24 +138,19 @@ class PlayerChatDeliveryTest {
             f.bedrock.add(author);
             f.samplers.forEach(Runnable::run);
 
-            f.heldItems.clear();
-            f.bedrock.clear();
-            f.staffDenied.add(author);
-            f.languages.clear();
             var event = event(alice, Set.of(alice, bob), "<bold>see</bold> [item]");
             f.primaryThread = false;
             f.chat.game().onChatRoute(event);
-            f.chat.game().onChatCommit(event);
-            var line = event.renderer().render(alice, Component.text("Alice"), event.message(), bob);
+            f.primaryThread = true;
+            PaperChatEvents.finish(f.chat.game(), event);
+            var line = f.receivedComponents.get(viewer).getFirst();
             assertEquals("[基岩] [Member] Alice [Tag] » see [Diamond x2]", plain(line));
-            assertEquals(TextDecoration.State.TRUE, namedText(event.message(), "see").decoration(TextDecoration.BOLD));
+            assertEquals(TextDecoration.State.TRUE, namedText(line, "see").decoration(TextDecoration.BOLD));
             assertEquals(hover, namedText(line, "[Diamond x2]").hoverEvent());
 
-            f.primaryThread = true;
-            f.scheduled.removeFirst().run();
             var post = ChatRecordCodec.publication(f.published.getFirst(), Optional.empty(), false).getPost();
-            assertEquals("[Diamond x2]", post.getPartsList().stream().filter(part -> part.getResolved().hasDescription())
-                    .findFirst().orElseThrow().getResolved().getDescription().getName());
+            assertEquals("[Diamond x2]", post.getBody().getPartsList().stream().filter(ChatPart::hasDescription)
+                    .findFirst().orElseThrow().getDescription().getName());
         }
     }
 
@@ -249,60 +241,112 @@ class PlayerChatDeliveryTest {
             f.bedrock.add(alice.getUniqueId());
             AsyncChatEvent event = event(alice, Set.of(alice, bob), "original");
             f.chat.game().onChatRoute(event);
-            event.message(Component.text("filtered"));
-            event.viewers().remove(bob);
-            Component rendered = event.renderer().render(alice, alice.displayName(), event.message(), alice);
-            assertEquals("[Bedrock] [Member] Alice [Tag] » filtered", plain(rendered));
-            f.chat.game().onChatCommit(event);
-
+            PaperChatEvents.finish(f.chat.game(), event, _ -> {}, finalEvent -> {
+                finalEvent.message(Component.text("filtered"));
+                finalEvent.viewers().remove(bob);
+            });
+            assertEquals("[Bedrock] [Member] Alice [Tag] » filtered", f.received.get(alice.getUniqueId()).getFirst());
+            assertTrue(f.received.get(bob.getUniqueId()).isEmpty());
             assertTrue(f.published.isEmpty(), "A restricted final audience must not reach the web output");
             assertTrue(f.console.isEmpty(), "Paper owns the native event delivery");
         }
     }
 
-    @Test void gameWikiLinkStaysAtomicWhenAnotherPluginAppendsPunctuation() throws Exception {
+    @Test void disconnectLeavesLinksAndMentionsLiteralAndDoesNotPublish() throws Exception {
         try (Fixture f = new Fixture()) {
-            Player alice = f.game("Alice");
-            Player bob = f.game("Bob");
-            var event = event(alice, Set.of(alice, bob), "看 zh.minecraft.wiki/w/%E9%92%BB%E7%9F%B3");
+            Player alice = f.game("Alice"), bob = f.game("Bob");
+            f.connected = false;
+            var event = event(alice, Set.of(alice, bob), "@Bob MC-123 https://example.org/a%20b?q=[item]");
             f.chat.game().onChatRoute(event);
-            event.message(event.message().append(Component.text("。@Bob")));
-            assertEquals("看 [Minecraft Wiki: 钻石]。@Bob", plain(event.message()));
-            f.chat.game().onChatCommit(event);
-
-            var publication = ChatRecordCodec.publication(f.published.getFirst(), Optional.empty(), false);
-            var body = publication.getPost();
-            assertEquals(3, body.getPartsCount());
-            var reference = body.getParts(1).getResolved().getReference();
-            var link = reference.getLink();
-            assertEquals("https://zh.minecraft.wiki/w/%E9%92%BB%E7%9F%B3", link.getUri());
-            assertTrue(link.getAutomatic());
-            assertEquals(List.of("Minecraft Wiki: 钻石"),
-                    reference.getRunsList().stream().map(run -> run.getText()).toList());
-            assertEquals("。@Bob", body.getParts(2).getResolved().getText().getText());
-            assertFalse(body.getParts(2).hasPlayerMention());
+            PaperChatEvents.finish(f.chat.game(), event);
+            var line = f.receivedComponents.get(bob.getUniqueId()).getFirst();
+            assertEquals("[Member] Alice [Tag] » @Bob MC-123 https://example.org/a%20b?q=[item]", plain(line));
+            assertNull(namedText(line, "@Bob MC-123 https://example.org/a%20b?q=[item]").clickEvent());
+            assertTrue(f.published.isEmpty());
+            f.chat.game().sendTemporaryPrivateCommand(alice, "Bob", "offline private");
+            assertTrue(f.received.get(bob.getUniqueId()).getLast().endsWith("offline private"));
         }
     }
 
-    @Test void publicGameEventSubmitsOnlyStandaloneOfflineMentionCandidates() throws Exception {
+    @Test void disconnectDuringResolutionDeliversTheLiteralTextAndReconnectOnlyProcessesNewMessages() throws Exception {
         try (Fixture f = new Fixture()) {
-            Player alice = f.game("Alice");
-            Player viewer = f.game("Viewer");
-            var event = event(alice, Set.of(alice, viewer),
-                    "prefix<bold>@Bob</bold> @Bobé @Bob@server https://example.org/@Bob @bob:example.org 你好@<bold>Bo</bold>b");
-            f.chat.game().onChatRoute(event);
-            assertEquals(TextDecoration.State.TRUE, namedText(event.message(), "Bo").decoration(TextDecoration.BOLD));
-            f.chat.game().onChatCommit(event);
+            var sender = f.game("Sender");
+            var viewer = f.game("Viewer");
+            var pending = new CompletableFuture<ChatContent>();
+            f.resolver = _ -> pending;
+            f.chat.game().sendTemporaryPublicCommand(sender, "@Viewer MC-123");
+            assertTrue(f.received.get(viewer.getUniqueId()).isEmpty());
+            f.connected = false;
+            pending.completeExceptionally(new java.io.IOException("socket closed"));
+            assertEquals(List.of("[Member] Sender [Tag] » @Viewer MC-123"), f.received.get(viewer.getUniqueId()));
+            assertTrue(f.published.isEmpty());
+            f.connected = true;
+            f.resolver = draft -> CompletableFuture.completedFuture(draft.content());
+            f.chat.game().sendTemporaryPublicCommand(sender, "new");
+            assertEquals(List.of("new"), f.published.stream().map(message -> message.content().plainText()).toList());
+        }
+    }
 
-            var message = f.published.getFirst();
-            assertTrue(ChatMentions.fromContent(message.content()).players().isEmpty());
-            var body = ChatRecordCodec.publication(message, Optional.empty(), false).getPost();
-            var mentions = body.getPartsList().stream().filter(part -> part.hasPlayerMention())
-                    .map(part -> part.getPlayerMention()).toList();
-            assertEquals(1, mentions.size());
-            assertEquals("Bob", mentions.getFirst().getPlayerName());
-            assertEquals(List.of("@", "Bo", "b"), mentions.getFirst().getRunsList().stream().map(ChatTextRun::getText).toList());
-            assertTrue(mentions.getFirst().getRuns(1).getStyle().getBold());
+    @Test void aConnectedRejectionDoesNotFallBackToLocalDelivery() throws Exception {
+        try (Fixture f = new Fixture()) {
+            var sender = f.game("Sender");
+            var viewer = f.game("Viewer");
+            f.resolver = _ -> CompletableFuture.failedFuture(new IllegalStateException("rejected"));
+            f.chat.game().sendTemporaryPublicCommand(sender, "@Viewer");
+            assertTrue(f.received.get(viewer.getUniqueId()).isEmpty());
+            assertEquals(List.of(Message.CHAT_PROCESSING_FAILED.name()), f.received.get(sender.getUniqueId()));
+            assertTrue(f.published.isEmpty());
+        }
+    }
+
+    @Test void losingBroadcastPermissionWhileWaitingMakesTheMentionLiteralForEveryDestination() throws Exception {
+        try (Fixture f = new Fixture()) {
+            var sender = f.game("Sender");
+            var viewer = f.game("Viewer");
+            var pending = new CompletableFuture<ChatContent>();
+            f.resolver = _ -> pending;
+            f.chat.game().sendTemporaryPublicCommand(sender, "@all");
+            f.staffDenied.add(sender.getUniqueId());
+            pending.complete(new ChatContent(List.of(new ChatNode.Reference("@all", ChatStyle.EMPTY,
+                    ChatNode.Reference.Audience.INSTANCE))));
+            assertEquals("[Member] Sender [Tag] » @all", f.received.get(viewer.getUniqueId()).getFirst());
+            assertEquals(ChatContent.plain("@all"), f.published.getFirst().content());
+        }
+    }
+
+    @Test void acceptedCustomRendererReceivesTheResolvedBodyForEachOriginalViewer() throws Exception {
+        try (Fixture f = new Fixture()) {
+            var sender = f.game("Sender");
+            var viewer = f.game("Viewer");
+            f.resolver = _ -> CompletableFuture.completedFuture(ChatContent.plain("resolved"));
+            var event = event(sender, Set.of(sender, viewer), "draft");
+            f.chat.game().onChatRoute(event);
+            PaperChatEvents.finish(f.chat.game(), event, finalEvent -> finalEvent.renderer((_, _, body, audience) ->
+                    Component.text(((Player) audience).getName() + " ").append(body)));
+            assertEquals(List.of("Sender resolved"), f.received.get(sender.getUniqueId()));
+            assertEquals(List.of("Viewer resolved"), f.received.get(viewer.getUniqueId()));
+            assertEquals("resolved", f.published.getFirst().content().plainText());
+        }
+    }
+
+    @Test void waitsForResolutionAndDisplaysAndPublishesTheSameBodyOnce() throws Exception {
+        try (Fixture f = new Fixture()) {
+            Player alice = f.game("Alice"), bob = f.game("Bob");
+            var pending = new CompletableFuture<ChatContent>();
+            f.resolver = draft -> {
+                assertEquals("MC-123", draft.content().plainText());
+                return pending;
+            };
+            var event = event(alice, Set.of(alice, bob), "original");
+            f.chat.game().onChatRoute(event);
+            PaperChatEvents.finish(f.chat.game(), event, finalEvent -> finalEvent.message(Component.text("MC-123")));
+            assertTrue(f.received.get(bob.getUniqueId()).isEmpty());
+            assertTrue(f.published.isEmpty());
+            var body = new ChatContent(List.of(new ChatNode.Reference("Mojira: MC-123", ChatStyle.EMPTY,
+                    new ChatNode.Reference.Link(java.net.URI.create("https://mojira.dev/MC-123"), true, "MOJIRA"))));
+            pending.complete(body);
+            assertEquals(List.of("[Member] Alice [Tag] » [Mojira: MC-123]"), f.received.get(bob.getUniqueId()));
+            assertEquals(List.of(body), f.published.stream().map(ChatMessage::content).toList());
         }
     }
 
@@ -312,19 +356,18 @@ class PlayerChatDeliveryTest {
             Player bob = f.game("Bob");
             AsyncChatEvent cancelled = event(alice, Set.of(alice, bob), "cancelled");
             f.chat.game().onChatRoute(cancelled);
-            cancelled.setCancelled(true);
-            f.chat.game().onChatCommit(cancelled);
+            PaperChatEvents.finish(f.chat.game(), cancelled, _ -> {}, e -> e.setCancelled(true));
             assertTrue(f.published.isEmpty());
 
             AsyncChatEvent accepted = event(alice, Set.of(alice, bob), "original");
             f.chat.game().onChatRoute(accepted);
             accepted.message(Component.text("accepted"));
-            f.chat.game().onChatCommit(accepted);
+            PaperChatEvents.finish(f.chat.game(), accepted);
             assertEquals(1, f.published.size());
             var committed = f.published.getFirst();
             assertEquals("accepted", committed.content().plainText());
             assertEquals("accepted", ChatRecordCodec
-                    .publication(committed, Optional.empty(), false).getPost().getParts(0).getResolved().getText().getText());
+                    .publication(committed, Optional.empty(), false).getPost().getBody().getParts(0).getText().getText());
         }
     }
 
@@ -345,20 +388,19 @@ class PlayerChatDeliveryTest {
             f.settings.toggleMention(excluded.getUniqueId(), ChatMentionSetting.SOUND);
             UUID reader = f.account("Reader");
             f.directory.replaceWebPeers(List.of(
-                    new GameChatDirectory.WebPeer(reader, "Reader", 1, false),
-                    new GameChatDirectory.WebPeer(excluded.getUniqueId(), "Excluded", 1, false)));
+                    new GameChatDirectory.WebPeer(reader, "Reader", 1),
+                    new GameChatDirectory.WebPeer(excluded.getUniqueId(), "Excluded", 1)));
             var shared = event(alice, Set.of(alice, excluded), "@Excluded @Reader");
             f.chat.game().onChatRoute(shared);
-            f.chat.game().onChatCommit(shared);
-            assertEquals(Set.of(excluded.getUniqueId(), reader),
-                    ChatMentions.fromContent(f.published.getFirst().content()).players());
-
+            PaperChatEvents.finish(f.chat.game(), shared);
+            assertEquals(Optional.empty(), f.resolutionScopes.getFirst());
             var event = event(alice, Set.of(alice), "@Excluded @Reader @Offline");
             f.chat.game().onChatRoute(event);
             for (var component : event.message().iterable(net.kyori.adventure.text.ComponentIteratorType.DEPTH_FIRST))
                 assertNull(component.clickEvent());
-            f.chat.game().onChatCommit(event);
+            PaperChatEvents.finish(f.chat.game(), event);
             assertEquals(1, f.published.size());
+            assertEquals(Optional.of(Set.of(alice.getUniqueId())), f.resolutionScopes.getLast());
         }
     }
 
@@ -370,15 +412,15 @@ class PlayerChatDeliveryTest {
             var narrowed = event(alice, Set.of(alice, bob), "same");
             f.chat.game().onChatRoute(narrowed);
             narrowed.viewers().remove(bob);
-            f.chat.game().onChatCommit(narrowed);
-            var line = narrowed.renderer().render(alice, alice.displayName(), narrowed.message(), alice);
+            PaperChatEvents.finish(f.chat.game(), narrowed);
+            var line = f.receivedComponents.get(alice.getUniqueId()).getLast();
             assertEquals("[Member] Alice [Tag] » same", plain(line));
             assertEquals(1, f.published.size());
 
             var publicEvent = event(alice, Set.of(alice, bob), "same");
             f.chat.game().onChatRoute(publicEvent);
-            f.chat.game().onChatCommit(publicEvent);
-            line = publicEvent.renderer().render(alice, alice.displayName(), publicEvent.message(), bob);
+            PaperChatEvents.finish(f.chat.game(), publicEvent);
+            line = f.receivedComponents.get(bob.getUniqueId()).getLast();
             assertNotNull(repeatIdentifier(line), "A restricted event does not change the public repeat chain");
         }
     }
@@ -403,8 +445,7 @@ class PlayerChatDeliveryTest {
             f.settings.setDelay(alice.getUniqueId(), ChatDelayOption.THREE_SECONDS);
             var event = event(alice, Set.of(alice), "local only");
             f.chat.game().onChatRoute(event);
-            assertTrue(event.isCancelled());
-            f.chat.game().onChatCommit(event);
+            PaperChatEvents.finish(f.chat.game(), event);
             f.delayed.getFirst().run();
             assertEquals("[Member] Alice [Tag] » local only", f.received.get(alice.getUniqueId()).getLast());
             assertTrue(f.received.get(bob.getUniqueId()).isEmpty());
@@ -433,15 +474,15 @@ class PlayerChatDeliveryTest {
             var oldViewer = f.game("Viewer");
             f.samplers.forEach(Runnable::run);
             var event = event(sender, Set.of(sender, oldViewer), "at the old session");
+            var waiting = new CompletableFuture<ChatContent>();
+            f.resolver = _ -> waiting;
             f.primaryThread = false;
             f.chat.game().onChatRoute(event);
-            f.chat.game().onChatCommit(event);
             f.primaryThread = true;
-
+            PaperChatEvents.finish(f.chat.game(), event);
             var newViewer = f.game(oldViewer.getUniqueId(), oldViewer.getName());
-            assertEquals(oldViewer, newViewer);
             assertNotSame(oldViewer, newViewer);
-            f.scheduled.removeFirst().run();
+            waiting.complete(ChatContent.plain("at the old session"));
             assertTrue(f.published.isEmpty(), "The final event audience did not include the new connection");
         }
     }
@@ -541,10 +582,14 @@ class PlayerChatDeliveryTest {
         final TipTestScope tips = new TipTestScope();
         final Field serverField = Bukkit.class.getDeclaredField("server");
         final Object previousServer;
+        java.util.function.Function<ChatMessage, CompletableFuture<ChatContent>> resolver =
+                draft -> CompletableFuture.completedFuture(draft.content());
+        final List<Optional<Set<UUID>>> resolutionScopes = new ArrayList<>();
         final ChatModule chat;
         final Set<UUID> confined = new HashSet<>();
         final GameChatDirectory directory = new GameChatDirectory(_ -> true,
                 (id, _) -> !confined.contains(id), confined::contains);
+        boolean connected = true;
         boolean menuInput;
         int menuReads;
         final ChatSettingsStore settings = new ChatSettingsStore(null);
@@ -656,6 +701,14 @@ class PlayerChatDeliveryTest {
                         return menuInput;
                     });
             chat.enable(new ChatRelay() {
+                @Override public java.util.function.BooleanSupplier connection() { return () -> connected; }
+
+                @Override public CompletableFuture<ChatContent> resolve(ChatMessage draft, Optional<Set<UUID>> visibility,
+                        boolean broadcast, java.util.function.BooleanSupplier authorized) {
+                    resolutionScopes.add(visibility);
+                    return resolver.apply(draft);
+                }
+
                 @Override public CompletableFuture<Outcome> publish(ChatMessage message, Optional<Set<UUID>> visibility,
                         boolean requireRemoteRecipient, java.util.function.BooleanSupplier authorized) {
                     published.add(message);
@@ -742,7 +795,7 @@ class PlayerChatDeliveryTest {
         void web(UUID author, ChatChannel channel, ChatSender target, String text) {
             var message = new ChatMessage(ChatMessageId.random(), ChatOrigin.Player.WEB, ChatSender.minecraft(author, names.get(author)),
                     channel, target, Instant.EPOCH, ChatContent.plain(text));
-            chat.game().deliverRouted(new ChatDelivery(message, Optional.empty(), new ChatMentions(Set.of(), false)));
+            chat.game().deliverRouted(new ChatDelivery(message, Optional.empty(), new ChatMentions(Set.of(), false), Map.of()));
         }
 
         @Override public void close() throws IllegalAccessException {

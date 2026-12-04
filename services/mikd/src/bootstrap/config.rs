@@ -1,4 +1,5 @@
 use crate::domains::{ai::AiConfig, music, social};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -6,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command as Process,
 };
+use zeroize::Zeroizing;
 
 const WEB_API_PORT: u16 = 35353;
 const WEB_CHAT_PORT: u16 = 35354;
@@ -47,8 +49,8 @@ pub(super) struct Config {
 
 pub(super) struct WebChatConfig {
     pub(super) port: u16,
-    pub(super) p256_key: PathBuf,
     pub(super) ml_dsa_key: PathBuf,
+    pub(super) control_token: Zeroizing<String>,
     pub(super) origin: String,
 }
 
@@ -128,12 +130,7 @@ impl Config {
             })
             .transpose()?;
         let ai = command.optional("AI assistant", ai_config(&launch))?;
-        let web_chat = launch.web_chat.map(|port| WebChatConfig {
-            port,
-            p256_key: launch.state.join("web-chat-p256.key"),
-            ml_dsa_key: launch.state.join("web-chat-ml-dsa.key"),
-            origin: WEB_CHAT_ORIGIN.into(),
-        });
+        let web_chat = command.optional("Web chat", web_chat_config(&launch))?;
         Ok((
             command,
             Self {
@@ -200,6 +197,33 @@ fn music_config(launch: &Launch, validate: bool) -> io::Result<MusicStartup> {
         socket: socket_path(path.into())?,
         service: music::Config::load(&launch.state, &launch.cache, validate)?,
     })
+}
+
+fn web_chat_config(launch: &Launch) -> io::Result<Option<WebChatConfig>> {
+    let Some(port) = launch.web_chat else {
+        return Ok(None);
+    };
+    let Some(token) = optional_secret("MIKDATA_TO_MIKD_CHAT_TOKEN")? else {
+        eprintln!("mikd Web chat disabled: MIKDATA_TO_MIKD_CHAT_TOKEN is unset");
+        return Ok(None);
+    };
+    let token = Zeroizing::new(token);
+    let mut decoded = Zeroizing::new([0u8; 32]);
+    if token.len() != 43
+        || URL_SAFE_NO_PAD
+            .decode_slice(token.as_bytes(), decoded.as_mut())
+            .is_err()
+    {
+        return Err(invalid(
+            "MIKDATA_TO_MIKD_CHAT_TOKEN must encode 32 bytes as unpadded base64url",
+        ));
+    }
+    Ok(Some(WebChatConfig {
+        port,
+        ml_dsa_key: launch.state.join("web-chat-ml-dsa-87.key"),
+        origin: WEB_CHAT_ORIGIN.into(),
+        control_token: token,
+    }))
 }
 
 fn ai_config(launch: &Launch) -> io::Result<Option<AiConfig>> {

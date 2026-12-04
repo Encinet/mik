@@ -1,4 +1,6 @@
+mod game_copy;
 mod notices;
+mod private;
 
 use super::{
     live::{Inbox, LiveEvent},
@@ -17,21 +19,24 @@ use std::{
     net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, watch};
+use zeroize::Zeroizing;
 
 const MAX_PENDING: usize = 16;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_PER_PLAYER: usize = 4;
 
 #[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Grant {
     pub(crate) player_uuid: String,
     pub(crate) player_name: String,
     pub(crate) session_ref: String,
-    pub(crate) renewal_token: String,
+    #[serde(deserialize_with = "super::renewal::deserialize_key")]
+    pub(super) renewal_key: Arc<Zeroizing<[u8; 48]>>,
     pub(crate) connection_id: String,
-    pub(crate) client_public_key: String,
+    pub(crate) channel_binding: String,
     pub(crate) authenticated_at: i64,
     pub(crate) checked_at: i64,
     pub(crate) expires_at: i64,
@@ -51,7 +56,10 @@ pub(crate) enum Outcome {
 
 pub(crate) struct WebChat {
     pub(super) chat: Arc<ChatService>,
+    game_bridge: Arc<crate::game::GameBridge>,
+    control_token: Zeroizing<String>,
     sessions: Mutex<Sessions>,
+    admissions: Mutex<super::admission::Admissions>,
     pub(super) presence_changed: watch::Sender<()>,
     pub(super) renew_changed: Notify,
     departure_scheduled: Notify,
@@ -70,14 +78,26 @@ struct Sessions {
 }
 
 struct Connection {
+    session_ref: String,
+    channel_binding: Option<String>,
     address: IpAddr,
     inbox: Arc<Inbox>,
     state: watch::Sender<State>,
     confirmed: Option<ChatPlayer>,
     last_activity: i64,
+    private: Option<private::Endpoint>,
+    private_output: Option<tokio::sync::mpsc::Sender<private::Packet>>,
 }
 
 impl Connection {
+    fn matches_binding(&self, expected: &str, session_ref: &str) -> bool {
+        self.session_ref == session_ref
+            && self
+                .channel_binding
+                .as_ref()
+                .is_some_and(|binding| bool::from(binding.as_bytes().ct_eq(expected.as_bytes())))
+    }
+
     fn close(&self, reason: &'static str, roster: &watch::Sender<()>) {
         self.state.send_replace(State::Closed(reason));
         if self.confirmed.is_some() {
@@ -115,7 +135,7 @@ impl Lease {
         grant.expires_at = login.expires_at;
         grant.checked_at = login.checked_at;
         grant.player_name.clone_from(&login.player_name);
-        grant.renewal_token.clone_from(&login.renewal_token);
+        grant.renewal_key.clone_from(&login.renewal_key);
         Self {
             authority_epoch: self.authority_epoch + u64::from(self.staff != staff),
             grant,
@@ -130,6 +150,20 @@ pub(super) struct Registration<'a> {
     pub(super) inbox: Arc<Inbox>,
     pub(super) state: watch::Receiver<State>,
     owner: &'a WebChat,
+}
+
+impl Registration<'_> {
+    pub(super) fn bind(&self, binding: &str) -> Option<()> {
+        let mut sessions = self.owner.lock_sessions()?;
+        let connection = sessions.connections.get_mut(&self.id)?;
+        if connection.channel_binding.is_some()
+            || !matches!(*connection.state.borrow(), State::Awaiting)
+        {
+            return None;
+        }
+        connection.channel_binding = Some(binding.to_owned());
+        Some(())
+    }
 }
 
 impl Drop for Registration<'_> {
@@ -175,10 +209,17 @@ impl Sessions {
 }
 
 impl WebChat {
-    pub(crate) fn open(chat: Arc<ChatService>) -> io::Result<Arc<Self>> {
+    pub(crate) fn open(
+        chat: Arc<ChatService>,
+        game_bridge: Arc<crate::game::GameBridge>,
+        control_token: Zeroizing<String>,
+    ) -> io::Result<Arc<Self>> {
         let web = Arc::new(Self {
             chat,
+            game_bridge,
+            control_token,
             presence_changed: watch::channel(()).0,
+            admissions: Mutex::default(),
             renew_changed: Notify::new(),
             departure_scheduled: Notify::new(),
             sessions: Mutex::new(Sessions {
@@ -293,13 +334,60 @@ impl WebChat {
         }
     }
 
-    pub(super) fn register(&self, address: IpAddr) -> Option<Registration<'_>> {
+    pub(crate) fn authenticates_control(&self, token: &[u8]) -> bool {
+        self.control_token.as_bytes().ct_eq(token).into()
+    }
+
+    pub(crate) fn issue_admission(&self, session_ref: &str) -> Option<String> {
+        let sessions = self.lock_sessions()?;
+        if sessions
+            .revoked
+            .get(session_ref)
+            .is_some_and(|expires| *expires > now())
+        {
+            return None;
+        }
+        self.admissions
+            .lock()
+            .ok()?
+            .issue(session_ref, std::time::Instant::now())
+    }
+
+    pub(super) fn admit(&self, address: IpAddr, ticket: &[u8; 32]) -> Option<Registration<'_>> {
+        let login = self
+            .admissions
+            .lock()
+            .ok()?
+            .take(ticket, std::time::Instant::now())?;
+        self.register(address, &login)
+    }
+
+    pub(crate) fn has_binding(&self, id: &str, binding: &str, session_ref: &str) -> bool {
+        self.lock_sessions().is_some_and(|sessions| {
+            sessions.connections.get(id).is_some_and(|connection| {
+                connection.matches_binding(binding, session_ref)
+                    && !matches!(*connection.state.borrow(), State::Closed(_))
+            })
+        })
+    }
+
+    pub(super) fn register(&self, address: IpAddr, session_ref: &str) -> Option<Registration<'_>> {
         let mut sessions = self.lock_sessions()?;
         let pending = sessions
             .connections
             .values()
             .filter(|connection| matches!(*connection.state.borrow(), State::Awaiting));
-        if pending.clone().count() >= MAX_PENDING
+        if sessions
+            .revoked
+            .get(session_ref)
+            .is_some_and(|expires| *expires > now())
+            || sessions.connections.len() >= MAX_CONNECTIONS + MAX_PENDING
+            || pending
+                .clone()
+                .filter(|connection| connection.session_ref == session_ref)
+                .count()
+                >= super::admission::MAX_PER_LOGIN
+            || pending.clone().count() >= MAX_PENDING
             || pending
                 .filter(|connection| connection.address == address)
                 .count()
@@ -307,7 +395,7 @@ impl WebChat {
         {
             return None;
         }
-        let mut bytes = [0; 24];
+        let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).ok()?;
         let id = BASE64.encode(bytes);
         let (sender, state) = watch::channel(State::Awaiting);
@@ -315,11 +403,15 @@ impl WebChat {
         sessions.connections.insert(
             id.clone(),
             Connection {
+                session_ref: session_ref.to_owned(),
+                channel_binding: None,
                 address,
                 inbox: Arc::clone(&inbox),
                 state: sender,
                 confirmed: None,
                 last_activity: 0,
+                private: None,
+                private_output: None,
             },
         );
         Some(Registration {
@@ -354,6 +446,9 @@ impl WebChat {
         let Some(connection) = sessions.connections.get(&grant.connection_id) else {
             return outcome(Outcome::ConnectionUnavailable, 0);
         };
+        if !connection.matches_binding(&grant.channel_binding, &grant.session_ref) {
+            return outcome(Outcome::ConnectionUnavailable, 0);
+        }
         let previous = connection.state.borrow().clone();
         if matches!(previous, State::Closed(_)) {
             return outcome(Outcome::ConnectionUnavailable, 0);
@@ -367,7 +462,7 @@ impl WebChat {
             return outcome(Outcome::Forbidden, 0);
         }
         if let State::Authorized(previous) = &previous
-            && !same_client(&previous.grant, &grant)
+            && !same_login(&previous.grant, &grant)
         {
             connection.close("session_changed", &self.presence_changed);
             return outcome(Outcome::SessionChanged, 0);
@@ -434,22 +529,6 @@ impl WebChat {
         outcome(Outcome::Accepted, last_activity)
     }
 
-    pub(super) fn reject_renewal_proof(&self, attempted: &Grant) {
-        let Some(mut sessions) = self.lock_sessions() else {
-            return;
-        };
-        sessions.roster_valid_until = 0;
-        for connection in sessions.connections.values() {
-            let rejected = matches!(&*connection.state.borrow(), State::Authorized(lease)
-                if same_login(&lease.grant, attempted)
-                    && lease.grant.checked_at <= attempted.checked_at
-                    && lease.grant.renewal_token == attempted.renewal_token);
-            if rejected {
-                connection.close("authorization_expired", &self.presence_changed);
-            }
-        }
-    }
-
     pub(crate) fn revoke(&self, refs: Vec<String>) {
         let Some(mut sessions) = self.lock_sessions() else {
             return;
@@ -458,9 +537,11 @@ impl WebChat {
         let now = now();
         sessions.revoked.retain(|_, expiry| *expiry > now);
         for session_ref in refs {
+            if let Ok(mut admissions) = self.admissions.lock() {
+                admissions.revoke(&session_ref);
+            }
             for connection in sessions.connections.values() {
-                let revoke = matches!(&*connection.state.borrow(), State::Authorized(lease) if lease.grant.session_ref == session_ref);
-                if revoke {
+                if connection.session_ref == session_ref {
                     connection.close("session_revoked", &self.presence_changed);
                 }
             }
@@ -631,7 +712,7 @@ fn same_login(left: &Grant, right: &Grant) -> bool {
 }
 
 fn same_client(left: &Grant, right: &Grant) -> bool {
-    same_login(left, right) && left.client_public_key == right.client_public_key
+    same_login(left, right) && left.channel_binding == right.channel_binding
 }
 
 #[cfg(test)]
@@ -641,38 +722,45 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[tokio::test]
-    async fn a_rejected_proof_expires_only_its_lease_and_allows_a_fresh_grant() {
+    async fn pending_work_is_scoped_to_the_login_and_revocation_covers_each_handshake_stage() {
         let (_directory, web) = open_chat().await;
-        let first = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
-        let at = now() - 2000;
-        let old = grant(&first, at);
-        let policy = AccountPolicy::default();
-        web.authorize(old.clone(), &policy, false, at);
-        let mut updated = old.clone();
-        updated.checked_at += 1000;
-        updated.renewal_token = "replacement".into();
-        web.authorize(updated.clone(), &policy, false, at + 1000);
-        web.reject_renewal_proof(&old);
-        assert!(matches!(*first.state.borrow(), State::Authorized(_)));
-        web.reject_renewal_proof(&updated);
-        assert!(matches!(
-            *first.state.borrow(),
-            State::Closed("authorization_expired")
-        ));
-        let replacement = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
-        updated.connection_id.clone_from(&replacement.id);
-        assert!(matches!(
-            web.authorize(updated, &policy, false, now()).0,
-            Outcome::Accepted
-        ));
+        let ticket = |login| {
+            let encoded = web.issue_admission(login).unwrap();
+            BASE64.decode(encoded).unwrap().try_into().unwrap()
+        };
+        let mut pending = Vec::new();
+        for n in 0..4 {
+            let address = Ipv4Addr::new(127, 0, 0, n + 1).into();
+            pending.push(web.admit(address, &ticket("login")).unwrap());
+        }
+        let address = Ipv4Addr::new(127, 0, 0, 5).into();
+        assert!(web.admit(address, &ticket("login")).is_none());
+        pending.pop();
+        pending.push(web.admit(address, &ticket("login")).unwrap());
+        let other = web.admit(address, &ticket("other")).unwrap();
+        pending[0].bind("binding").unwrap();
+        let unused = ticket("login");
+        web.revoke(vec!["login".into()]);
+        assert!(
+            pending
+                .iter()
+                .all(|s| matches!(*s.state.borrow(), State::Closed("session_revoked")))
+        );
+        assert!(!web.has_binding(&pending[0].id, "binding", "login"));
+        assert!(pending[1].bind("binding").is_none());
+        assert!(web.admit(address, &unused).is_none());
+        assert!(web.issue_admission("login").is_none());
+        assert!(web.register(address, "login").is_none());
+        assert!(other.bind("other binding").is_some());
+        web.chat.close().await.unwrap();
     }
 
     #[tokio::test]
     async fn in_flight_reply_survives_renewal_but_not_permission_changes() {
         let (_directory, web) = open_chat().await;
-        let connection = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let connection = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
         let started = now();
-        let mut grant = grant(&connection, started);
+        let mut grant = grant(&connection, "login", started);
         let policy = AccountPolicy::default();
         let authorize = |grant: &Grant, staff| {
             assert!(matches!(
@@ -717,9 +805,9 @@ mod tests {
         let (_directory, web) = open_chat().await;
         let started = now();
         let login = |staff: bool, confirmed: bool| {
-            let connection = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
-            let mut grant = grant(&connection, started);
-            grant.session_ref.clone_from(&connection.id);
+            let login = uuid::Uuid::new_v4().to_string();
+            let connection = web.register(Ipv4Addr::LOCALHOST.into(), &login).unwrap();
+            let grant = grant(&connection, &login, started);
             assert!(matches!(
                 web.authorize(grant.clone(), &AccountPolicy::default(), staff, started)
                     .0,
@@ -742,6 +830,30 @@ mod tests {
         let (pending, _) = login(true, false);
         web.chat.project_game(Some(Vec::new()));
 
+        assert!(matches!(
+            web.chat
+                .publish_web(
+                    WebPost {
+                        game_sessions: None,
+                        sender: author.clone(),
+                        staff: true,
+                        channel: Channel::Private,
+                        target: Some(&target.id),
+                        text: "no game session",
+                        request_id: "blocked"
+                    },
+                    || true
+                )
+                .await,
+            Err(crate::domains::chat::service::SendError::EncryptionRequired)
+        ));
+        web.chat
+            .project_game(Some(vec![mik_protocol::wire::ChatGamePeer {
+                player: Some(target.clone()),
+                chat_session: target.id.clone(),
+                eligible: true,
+                ..Default::default()
+            }]));
         for (channel, target_uuid, id) in [
             (Channel::Private, Some(target.id.as_str()), "direct-message"),
             (Channel::Staff, None, "staff-message"),
@@ -750,6 +862,12 @@ mod tests {
                 web.chat
                     .publish_web(
                         WebPost {
+                            game_sessions: target_uuid.map(|_| {
+                                mik_protocol::wire::ChatGameSessions {
+                                    sender: String::new(),
+                                    target: target.id.clone(),
+                                }
+                            }),
                             sender: author.clone(),
                             staff: true,
                             channel,
@@ -794,9 +912,9 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (_directory, web) = open_chat().await;
-            let connection = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+            let connection = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
             let started = now();
-            let grant = grant(&connection, started);
+            let grant = grant(&connection, "login", started);
             let policy = AccountPolicy::default();
             web.authorize(grant.clone(), &policy, true, started);
             let State::Authorized(lease) = connection.state.borrow().clone() else {
@@ -808,6 +926,7 @@ mod tests {
             web.chat
                 .publish_web(
                     WebPost {
+                        game_sessions: None,
                         sender: ChatPlayer {
                             id: uuid::Uuid::new_v4().to_string(),
                             name: "Mod".into(),
@@ -887,14 +1006,15 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let (_directory, web) = open_chat().await;
-        let first = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
-        let second = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let first = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
+        let second = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
         let start = now() - 35_000;
-        let grant = grant(&first, start);
+        let grant = grant(&first, "login", start);
+        second.bind(&second.id).unwrap();
         for tab in [&first, &second] {
             let mut initial = grant.clone();
             initial.connection_id.clone_from(&tab.id);
-            initial.client_public_key.clone_from(&tab.id);
+            initial.channel_binding.clone_from(&tab.id);
             assert!(matches!(
                 web.authorize(initial, &AccountPolicy::default(), true, start)
                     .0,
@@ -913,13 +1033,27 @@ mod tests {
             let mode = mode.clone();
             let grant = grant.clone();
             move |Json(body): Json<Value>| async move {
-                assert_eq!(body, json!({"checks":[{"sessionRef":grant.session_ref,"renewalToken":grant.renewal_token,"lastActivityAt":activity}]}));
-                match mode.load(Ordering::Relaxed) {
-                    0 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                    1 => Json(json!({"results":[{"sessionRef":grant.session_ref,"status":200,"lease":{"playerUuid":grant.player_uuid,"playerName":"Renamed",
-                        "authenticatedAt":grant.authenticated_at,"checkedAt":now(),"expiresAt":now()+55_000}}]})).into_response(),
-                    _ => Json(json!({"results":[{"sessionRef":grant.session_ref,"status":401}]})).into_response(),
+                let at = body["checks"][0]["requestedAt"].as_i64().unwrap();
+                let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA384, grant.renewal_key.as_ref().as_slice());
+                let mac = |s: String| BASE64.encode(ring::hmac::sign(&key, s.as_bytes()).as_ref());
+                let proof = mac(format!("mikd/chat/lease-request/v3\0{}\0{at}\0{activity}", grant.session_ref));
+                assert_eq!(body, json!({"checks":[{"sessionRef":grant.session_ref,"requestedAt":at,"proof":proof,"lastActivityAt":activity}]}));
+                let status = mode.load(Ordering::Relaxed);
+                if status == 0 { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
+                let expires = at + 55_000;
+                let mut result = json!({"sessionRef":grant.session_ref});
+                if status == 1 {
+                    result["status"] = 200.into();
+                    result["lease"] = json!({"playerUuid":grant.player_uuid,"playerName":"Renamed",
+                        "authenticatedAt":grant.authenticated_at,"checkedAt":at,"expiresAt":expires});
+                    result["mac"] = mac(format!("mikd/chat/lease-result/v3\0{proof}\0{}\0{}\0{}\0{at}\0{expires}\0Renamed", 200, grant.player_uuid, grant.authenticated_at)).into();
+                } else {
+                    result["status"] = 401.into();
+                    if status == 2 {
+                        result["mac"] = mac(format!("mikd/chat/lease-result/v3\0{proof}\0{}", 401)).into();
+                    }
                 }
+                Json(json!({"results":[result]})).into_response()
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -948,8 +1082,15 @@ mod tests {
             assert!(!current.staff);
             assert_eq!(current.grant.player_name, "Renamed");
             assert!(current.grant.expires_at > grant.expires_at);
-            assert_eq!(current.grant.client_public_key, tab.id);
+            assert_eq!(current.grant.channel_binding, tab.id);
         }
+        mode.store(3, Ordering::Relaxed);
+        check().await;
+        assert!(
+            [&first, &second]
+                .iter()
+                .all(|tab| matches!(*tab.state.borrow(), State::Authorized(_)))
+        );
         mode.store(2, Ordering::Relaxed);
         check().await;
         assert!(
@@ -967,9 +1108,9 @@ mod tests {
         let (_directory, web) = open_chat().await;
         let chat = web.chat.clone();
         chat.project_game(Some(Vec::new()));
-        let connection = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let connection = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
         let started = now();
-        let grant = grant(&connection, started);
+        let grant = grant(&connection, "login", started);
         let empty = chat.web_roster();
         assert!(empty.players.is_empty());
         assert!(matches!(
@@ -1003,9 +1144,9 @@ mod tests {
     async fn session_state_failure_closes_active_grants_and_rejects_new_ones() {
         let (_directory, web) = open_chat().await;
         let address = Ipv4Addr::LOCALHOST.into();
-        let connection = web.register(address).unwrap();
+        let connection = web.register(address, "login").unwrap();
         let started = now();
-        let grant = grant(&connection, started);
+        let grant = grant(&connection, "login", started);
         let policy = AccountPolicy::default();
         assert!(matches!(
             web.authorize(grant.clone(), &policy, true, started).0,
@@ -1029,7 +1170,7 @@ mod tests {
             *connection.state.borrow(),
             State::Closed("chat_unavailable")
         ));
-        assert!(web.register(address).is_none());
+        assert!(web.register(address, "login").is_none());
         drop(connection);
         web.chat.close().await.unwrap();
     }

@@ -46,6 +46,7 @@ pub(in crate::domains::chat) struct WebPost<'a> {
     pub(in crate::domains::chat) staff: bool,
     pub(in crate::domains::chat) channel: Channel,
     pub(in crate::domains::chat) target: Option<&'a str>,
+    pub(in crate::domains::chat) game_sessions: Option<mik_protocol::wire::ChatGameSessions>,
     pub(in crate::domains::chat) text: &'a str,
     pub(in crate::domains::chat) request_id: &'a str,
 }
@@ -55,10 +56,57 @@ pub(in crate::domains::chat) enum SendError {
     StaffRequired,
     RecipientUnavailable,
     RateLimited,
+    EncryptionRequired,
     Commit(HistoryError),
 }
 
 impl ChatService {
+    pub(in crate::domains::chat) fn allow_web_send(&self, player: &str) -> bool {
+        self.web_allowance
+            .lock()
+            .is_ok_and(|mut allowance| allowance.allow_send(player))
+    }
+
+    pub(in crate::domains::chat) fn private_notice(
+        &self,
+        sender: ChatPlayer,
+        recipient: ChatPlayer,
+        id: &str,
+    ) -> Result<(), HistoryError> {
+        use mik_protocol::wire::{
+            ChatBody, ChatDescription, ChatPart, chat_description, chat_part,
+        };
+        let mut entry = ChatEvent {
+            message_id: format!("notice:{}:{id}", sender.id),
+            record: Some(ChatRecord {
+                created_at_ms: now(),
+                platform: "web".into(),
+                kind: Some(Kind::User(ChatUserRecord {
+                    destination: Some(ChatDestination {
+                        target: Some(Target::Recipient(recipient)),
+                    }),
+                    author: Some(player_principal(sender)),
+                    body: Some(ChatBody {
+                        parts: vec![ChatPart {
+                            content: Some(chat_part::Content::Description(ChatDescription {
+                                label: Some(chat_description::Label::Kind(
+                                    chat_description::Kind::EncryptedPrivate.into(),
+                                )),
+                                style: None,
+                            })),
+                        }],
+                    }),
+                })),
+            }),
+            visibility: None,
+            game_sessions: None,
+        };
+        let game = self.game().ok_or(HistoryError::Busy)?;
+        game.restrict(&mut entry);
+        require_readable_recipient(&entry)?;
+        self.private_live(entry, None, "", true).map(|_| ())
+    }
+
     pub(in crate::domains::chat) async fn publish_web(
         &self,
         post: WebPost<'_>,
@@ -69,6 +117,7 @@ impl ChatService {
             staff,
             channel,
             target: requested_target,
+            game_sessions,
             text,
             request_id,
         } = post;
@@ -77,11 +126,22 @@ impl ChatService {
             return Err(SendError::StaffRequired);
         }
         let receipt = web_receipt(&sender, request_id, channel, requested_target, text);
-        if let Some(id) = self
-            .history()
-            .web_receipt(receipt.clone())
-            .await
-            .map_err(SendError::Commit)?
+        if channel == Channel::Private
+            && let Some(id) = self
+                .private_receipt(
+                    &format!("web:{}:{request_id}", sender.id),
+                    &receipt.fingerprint,
+                )
+                .map_err(send_error)?
+        {
+            return Ok(id);
+        }
+        if channel != Channel::Private
+            && let Some(id) = self
+                .history()
+                .web_receipt(receipt.clone())
+                .await
+                .map_err(SendError::Commit)?
         {
             return Ok(id);
         }
@@ -96,12 +156,17 @@ impl ChatService {
                     .ok_or(SendError::RecipientUnavailable)
             })
             .transpose()?;
-        let allowed = self
-            .web_allowance
-            .lock()
-            .map_err(|_| SendError::Commit(HistoryError::Busy))?
-            .allow_send(&sender.id);
-        if !allowed {
+        if channel == Channel::Private
+            && !target
+                .as_ref()
+                .zip(game_sessions.as_ref())
+                .is_some_and(|(peer, sessions)| {
+                    game.matches_sessions(&sender.id, &peer.id, sessions)
+                })
+        {
+            return Err(SendError::EncryptionRequired);
+        }
+        if channel != Channel::Private && !self.allow_web_send(&sender.id) {
             return Err(SendError::RateLimited);
         }
         let destination = player_destination(channel, target)?;
@@ -116,6 +181,7 @@ impl ChatService {
                     body: None,
                 })),
             }),
+            game_sessions,
             ..ChatEvent::default()
         };
         self.prepare_post(
@@ -129,6 +195,15 @@ impl ChatService {
         )
         .map_err(SendError::Commit)?;
         require_readable_recipient(&entry).map_err(send_error)?;
+        if channel == Channel::Private {
+            if !authorized() {
+                return Err(SendError::Commit(HistoryError::AuthorizationExpired));
+            }
+            let fingerprint = receipt.fingerprint.clone();
+            return self
+                .private_live(entry, Some(receipt), &fingerprint, false)
+                .map_err(send_error);
+        }
         self.commit(Append {
             entry,
             admission: Admission::Web(receipt, Box::new(authorized)),

@@ -12,8 +12,6 @@
 2. 启动服务器，检查 MIK 是否正常启用。配置与存档位于 `plugins/mik/`。
 3. 游戏内执行 `/menu`，进入功能与个人设置。
 
-存储只接受当前格式，不自动改写不兼容的存档。
-
 地段批量编辑保护与 `/regen` 选区读取使用可选插件 **[FastAsyncWorldEdit 2.16.1](https://github.com/IntellectualSites/FastAsyncWorldEdit/releases/tag/2.16.1)**；安装时用它替换 WorldEdit。
 
 AI、QQ、Matrix 默认关闭。要接受新玩家，至少配置一个可[绑定入服](docs/account-security.md#外部身份绑定)的 QQ 群或 Matrix 房间。首次连接的拒绝界面提供可用绑定指令，不通过原版白名单或 OP 绕过。
@@ -40,7 +38,7 @@ AI、QQ、Matrix 默认关闭。要接受新玩家，至少配置一个可[绑�
 
 ## 构建与验证
 
-在项目根目录执行。完整构建依赖 Linux、Java 25、`rust-toolchain.toml` 锁定的 Rust 工具链、protoc 36.1 和 Python 3；协议检查的 Python 依赖见 [requirements.txt](tools/mikd/requirements.txt)。
+在项目根目录执行。完整构建依赖 Linux、Java 25、`rust-toolchain.toml` 锁定的 Rust 工具链、protoc 36.2 和 Python 3。协议检查的 Python 依赖见 [requirements.txt](tools/mikd/requirements.txt)。
 
 | 命令 | 用途 |
 | --- | --- |

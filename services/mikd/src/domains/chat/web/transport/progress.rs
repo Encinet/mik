@@ -249,11 +249,11 @@ mod tests {
     #[tokio::test]
     async fn a_stale_snapshot_cannot_restore_a_channel_across_a_live_gap() {
         let (_directory, web) = open_chat().await;
-        let session = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let session = web.register(Ipv4Addr::LOCALHOST.into(), "login").unwrap();
         let at = now();
-        let grant = grant(&session, at);
+        let grant = grant(&session, "login", at);
         assert!(matches!(
-            web.authorize(grant, &AccountPolicy::default(), false, at).0,
+            web.authorize(grant, &AccountPolicy::default(), true, at).0,
             Outcome::Accepted
         ));
         let State::Authorized(lease) = session.state.borrow().clone() else {
@@ -263,9 +263,8 @@ mod tests {
             web.chat.history().sync(SyncRequest {
                 audience: Audience {
                     viewer: lease.grant.player_uuid.clone(),
-                    staff: false,
+                    staff: true,
                     channel,
-                    target: None,
                 },
                 since: None,
                 continuation: None,
@@ -273,7 +272,7 @@ mod tests {
             })
         };
         let mut progress = LiveProgress::default();
-        let before_gap = read(Channel::Private).await.unwrap();
+        let before_gap = read(Channel::Staff).await.unwrap();
         // The public live event is already on the wire before its history exchange completes.
         progress.delivered("public", 1);
         progress.commit(
@@ -281,9 +280,9 @@ mod tests {
             &lease,
             4,
         );
-        progress.missed_through("private", 1);
-        progress.commit(snapshot(before_gap, Channel::Private), &lease, 8);
-        progress.delivered("private", 2);
+        progress.missed_through("staff", 1);
+        progress.commit(snapshot(before_gap, Channel::Staff), &lease, 8);
+        progress.delivered("staff", 2);
         let now = Instant::now();
         assert_eq!(progress.deadline(now), Some(now));
         let updates = progress.checkpoints(now).unwrap();
@@ -295,11 +294,12 @@ mod tests {
             web.chat
                 .publish_web(
                     WebPost {
+                        game_sessions: None,
                         sender: ChatPlayer {
                             id: lease.grant.player_uuid.clone(),
                             name: "Player".into()
                         },
-                        staff: false,
+                        staff: true,
                         channel: Channel::Public,
                         target: None,
                         text: "advance the database",
@@ -311,14 +311,14 @@ mod tests {
                 .is_ok()
         );
         progress.commit(
-            snapshot(read(Channel::Private).await.unwrap(), Channel::Private),
+            snapshot(read(Channel::Staff).await.unwrap(), Channel::Staff),
             &lease,
             12,
         );
-        progress.delivered("private", 2);
+        progress.delivered("staff", 2);
         let updates = progress.checkpoints(Instant::now()).unwrap();
         assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0]["channel"], "private");
+        assert_eq!(updates[0]["channel"], "staff");
         drop(session);
         web.chat.close().await.unwrap();
     }

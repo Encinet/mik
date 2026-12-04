@@ -45,3 +45,24 @@ pub fn run() -> io::Result<()> {
         .build()?
         .block_on(runtime::run(config, qq_moderation))
 }
+
+/// Notify the service manager only after storage upgrades and core listener setup have succeeded.
+fn ready() -> io::Result<()> {
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            net::{SocketAddr, UnixDatagram},
+        },
+    };
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+        return Ok(());
+    };
+    let address = if let Some(name) = path.as_bytes().strip_prefix(b"@") {
+        SocketAddr::from_abstract_name(name)?
+    } else {
+        SocketAddr::from_pathname(path)?
+    };
+    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+    Ok(())
+}

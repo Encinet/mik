@@ -15,16 +15,6 @@ use tokio_rusqlite::rusqlite::{Connection, params, types::ValueRef};
 pub(in crate::domains::chat) struct PostedReceipt {
     request_id: String,
     message_id: String,
-    #[serde(skip)]
-    private_peer: Option<String>,
-}
-
-impl PostedReceipt {
-    pub(in crate::domains::chat) fn visible_to(&self, hidden: &[String]) -> bool {
-        self.private_peer
-            .as_ref()
-            .is_none_or(|id| !hidden.contains(id))
-    }
 }
 
 pub(super) fn posted_receipts(
@@ -36,12 +26,10 @@ pub(super) fn posted_receipts(
 ) -> Result<Vec<PostedReceipt>, HistoryError> {
     let ids = serde_json::to_string(ids).map_err(std::io::Error::other)?;
     let mut statement = db.prepare_cached(
-        "SELECT r.request_id, m.message_id,
-                CASE WHEN m.private_first=?1 THEN m.private_second ELSE m.private_first END
+        "SELECT r.request_id, m.message_id
          FROM chat_requests r JOIN chat_messages m ON m.cursor=r.message_cursor
          WHERE r.sender=?1 AND r.request_id IN (SELECT value FROM json_each(?2))
            AND m.recorded_at>?3 AND (m.channel!='staff' OR ?4)
-           AND (m.channel!='private' OR m.private_first=?1 OR m.private_second=?1)
            AND (m.restricted=0 OR EXISTS (SELECT 1 FROM chat_viewers v
                 WHERE v.message_cursor=m.cursor AND v.viewer=?1))",
     )?;
@@ -49,7 +37,6 @@ pub(super) fn posted_receipts(
         Ok(PostedReceipt {
             request_id: row.get(0)?,
             message_id: row.get(1)?,
-            private_peer: row.get(2)?,
         })
     })?;
     rows.collect::<Result<_, _>>().map_err(Into::into)
@@ -60,7 +47,6 @@ pub(in crate::domains::chat) struct Audience {
     pub(in crate::domains::chat) viewer: String,
     pub(in crate::domains::chat) staff: bool,
     pub(in crate::domains::chat) channel: Channel,
-    pub(in crate::domains::chat) target: Option<String>,
 }
 
 pub(in crate::domains::chat) struct SyncRequest {
@@ -183,16 +169,12 @@ pub(super) fn sync_page(
     }
     uuid(&audience.viewer)?;
     let channel = audience.channel.name();
-    if (audience.channel != Channel::Private && audience.target.is_some())
-        || audience.target.as_ref() == Some(&audience.viewer)
+    if audience.channel == Channel::Private
         || (audience.channel == Channel::Staff && !audience.staff)
     {
         return Err(HistoryError::Invalid(
             "invalid or unauthorized history query",
         ));
-    }
-    if let Some(target) = &audience.target {
-        uuid(target)?;
     }
     if hidden.len() > 4096 {
         return Err(HistoryError::Invalid("visibility scope too large"));
@@ -203,9 +185,8 @@ pub(super) fn sync_page(
     hidden.sort();
     hidden.dedup();
     let binding = format!(
-        "mik-history-cursor\0{}\0{channel}\0{}\0{}",
+        "mik-history-cursor\0{}\0{channel}\0null\0{}",
         audience.viewer,
-        audience.target.as_deref().unwrap_or("null"),
         hidden.join("\n"),
     );
     let current_head = head(connection)?;
@@ -254,7 +235,6 @@ fn read_page(
     let mut statement = connection.prepare_cached("SELECT cursor,record,recorded_at,order_key,message_id,restricted FROM chat_messages
         WHERE channel=?1 AND cursor<?2 AND recorded_at>?3 AND cursor>?4 AND cursor<=?5
         AND (restricted=0 OR EXISTS(SELECT 1 FROM chat_viewers WHERE message_cursor=cursor AND viewer=?6))
-        AND (?1!='private' OR ((private_first=?6 OR private_second=?6) AND (?7 IS NULL OR private_first=?7 OR private_second=?7)))
         ORDER BY cursor DESC LIMIT 257")?;
     let mut results = statement.query(params![
         channel,
@@ -263,7 +243,6 @@ fn read_page(
         position.after,
         position.head,
         audience.viewer,
-        audience.target,
     ])?;
     let mut rows = Vec::new();
     let mut bytes = 0;

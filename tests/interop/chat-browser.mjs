@@ -1,4 +1,4 @@
-import { ChatSession } from 'mikweb-chat/chat-session';
+import { browserChatEnvironment, ChatSession } from 'mikweb-chat/chat-session';
 import { ChatTransport } from 'mikweb-chat/chat-transport';
 
 const assert = {
@@ -9,14 +9,10 @@ const assert = {
   deepEqual(actual, expected) { this.equal(JSON.stringify(actual), JSON.stringify(expected)); },
 };
 
-const NativeWebSocket = globalThis.WebSocket;
-const {origin, publicKey, version, uncompressed} = globalThis.interop;
+const {publicKey, version, uncompressed} = globalThis.interop;
 const writes = [];
 let historyGate;
 let historyRead;
-globalThis.WebSocket = class extends NativeWebSocket {
-  constructor(url, protocols) { super(origin + new URL(url).pathname, protocols); }
-};
 const encrypt = SubtleCrypto.prototype.encrypt;
 SubtleCrypto.prototype.encrypt = function(algorithm, key, bytes) {
   if (algorithm.name === 'AES-GCM' && bytes.byteLength > 1) {
@@ -67,22 +63,30 @@ const OWNER = '11111111-1111-4111-8111-111111111111';
 const WRITER = '22222222-2222-4222-8222-222222222222';
 const OTHER = '33333333-3333-4333-8333-333333333333';
 
+function transportFor(player) {
+  return new ChatTransport(async () => ({ ok: true, ...await globalThis.issueChatTicket(player) }), publicKey);
+}
+
 async function rawRequest(playerUuid, request, matches) {
-  const transport = new ChatTransport(publicKey);
+  const transport = transportFor(playerUuid);
   const reply = Promise.withResolvers();
   const timeout = setTimeout(() => reply.reject(Error('Missing raw ' + request.type + ' reply')), 5000);
   transport.onclose = () => reply.reject(Error('Raw transport closed before ' + request.type + ' reply'));
   transport.onmessage = event => {
     if (event.type === 'hello') {
       console.log('AUTHORIZE ' + JSON.stringify({
-        connectionId: event.connectionId, clientPublicKey: transport.authorizationKey, playerUuid,
+        connectionId: event.connectionId, channelBinding: transport.channelBinding, playerUuid,
       }));
     } else if (event.type === 'authorized') {
-      transport.send(request);
-    } else if (event.type === 'error') {
-      reply.reject(Error(JSON.stringify(event)));
+      if (request.type === 'history') {
+        const records = [];
+        void transport.history(request, AbortSignal.timeout(5000), event => records.push(event))
+          .then(() => reply.resolve(records), reply.reject);
+      } else transport.send(request);
     } else if (matches(event)) {
       reply.resolve(event);
+    } else if (event.type === 'error') {
+      reply.reject(Error(JSON.stringify(event)));
     }
   };
   try {
@@ -101,6 +105,8 @@ function browser(playerUuid) {
     reject = fail;
   });
   const events = [];
+  const environment = browserChatEnvironment(playerUuid[0].repeat(64));
+  let advertisedKeys = 0;
   const session = new ChatSession(
     playerUuid,
     {
@@ -114,28 +120,36 @@ function browser(playerUuid) {
       onDeliveryTimeout: () => {},
     },
     {
-      createTransport: () => new ChatTransport(publicKey),
-      authorize: async (connectionId, clientPublicKey) => {
-        console.log(`AUTHORIZE ${JSON.stringify({ connectionId, clientPublicKey, playerUuid })}`);
-        return { ok: true };
-      },
-      now: () => Date.now(),
-      schedule: (callback, delay) => {
-        const id = setTimeout(callback, delay);
-        return () => clearTimeout(id);
+      ...environment,
+      createTransport: () => transportFor(playerUuid),
+      async privateSession(...args) {
+        const endpoint = await environment.privateSession(...args);
+        const receive = endpoint.receive.bind(endpoint);
+        endpoint.receive = event => {
+          const handled = receive(event);
+          if (event.type === 'privateReady' || event.type === 'privateKeyPublished') advertisedKeys++;
+          return handled;
+        };
+        return endpoint;
       },
     },
   );
-  return { session, online, events };
+  return { session, online, events, get advertisedKeys() { return advertisedKeys; } };
 }
-const { session, online, events } = browser(OWNER);
+const owner = browser(OWNER);
+const { session, online, events } = owner;
 try {
   for (const [path, protocol] of [
     ['/chat', version],
     ['/ws', '2026-11-26-5'],
     ['/ws', '2026-12-03-1'],
     ['/ws', '2026-12-03-2'],
-    ['/ws', [version, '2026-12-03-2']],
+    ['/ws', '2026-12-03-3'],
+    ['/ws', '2026-12-03-4'],
+    ['/ws', '2026-12-03-5'],
+    ['/ws', '2026-12-04-1'],
+    ['/ws', '2026-12-04-2'],
+    ['/ws', [version, '2026-12-03-3']],
     ['/ws', undefined],
   ]) {
     const wrong = new WebSocket('wss://chat.mcmik.top' + path, protocol);
@@ -146,21 +160,45 @@ try {
     wrong.close();
     assert.ok(rejected, 'Unsupported WebSocket upgrade was accepted');
   }
-  // The grant names a different valid key. The signed transport must never become authorized.
-  const unrelated = await crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign','verify']);
-  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', unrelated.publicKey));
-  const clientPublicKey = btoa(String.fromCharCode(...raw)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
-  const wrongKey = new ChatTransport(publicKey);
-  let receivedHello = false;
-  await new Promise((resolve, reject) => {
-    wrongKey.onmessage = event => {
-      if (event.type !== 'hello') { reject(Error('Unbound transport received application data')); return; }
-      receivedHello = true;
-      console.log('AUTHORIZE ' + JSON.stringify({connectionId: event.connectionId, clientPublicKey, playerUuid: OWNER}));
-    };
-    wrongKey.onclose = resolve;
-  });
-  assert.ok(receivedHello);
+  // Invalid tickets receive no KEM key; a bad encrypted proof receives no signature.
+  async function rejectedOpening(opening, expectKey) {
+    const seen = [];
+    const socket = new WebSocket('wss://chat.mcmik.top/ws', version);
+    socket.binaryType = 'arraybuffer';
+    await new Promise((resolve, reject) => {
+      socket.onopen = () => socket.send(opening);
+      socket.onmessage = ({ data }) => {
+        seen.push(data.byteLength);
+        if (seen.length === 1 && expectKey) socket.send(new Uint8Array(1585));
+        else { socket.close(); reject(Error('Unexpected response to invalid admission or proof')); }
+      };
+      socket.onclose = resolve;
+    });
+    assert.deepEqual(seen, expectKey ? [1568] : []);
+  }
+  await rejectedOpening(new Uint8Array(64), false);
+  const {ticket} = await globalThis.issueChatTicket(OWNER);
+  const opening = crypto.getRandomValues(new Uint8Array(64));
+  opening.set(Uint8Array.from(atob(ticket.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)));
+  await rejectedOpening(opening, true);
+  await rejectedOpening(opening, false);
+  // A wrong binding cannot authorize a socket or consume the legitimate pending grant.
+  const pending = transportFor(OWNER);
+  try {
+    await new Promise((resolve, reject) => {
+      pending.onclose = () => reject(Error('Pending connection closed'));
+      pending.onmessage = event => {
+        if (event.type === 'hello') {
+          const grant = {connectionId: event.connectionId, playerUuid: OWNER};
+          console.log('AUTHORIZE ' + JSON.stringify({...grant, channelBinding: 'X'.repeat(64), expectedStatus: 409}));
+          console.log('AUTHORIZE ' + JSON.stringify({...grant, playerUuid: WRITER, channelBinding: pending.channelBinding, expectedStatus: 409}));
+          console.log('AUTHORIZE ' + JSON.stringify({...grant, channelBinding: pending.channelBinding}));
+        } else if (event.type === 'authorized') resolve();
+      };
+    });
+  } finally {
+    pending.close();
+  }
   session.retry();
   await online;
   const historyPages = () => compressedEvents.filter(event => event.type === 'history');
@@ -211,24 +249,11 @@ try {
   const delta = await session.readHistory({ channel: 'public', since: page.checkpoint });
   assert.equal(delta.messages.length, 0);
   assert.equal(delta.checkpoint, page.checkpoint);
-  const beforePrivate = historyPages().length;
-  const privatePage = await session.readHistory({ channel: 'private', targetUuid: '22222222-2222-4222-8222-222222222222' });
-  assert.equal(privatePage.messages.length, 1);
-  const privateText = privatePage.messages[0].content.map((part) => part.text).join('');
-  assert.equal(privateText.trim(), '仅接收者可读 '.repeat(160).trim());
-  assert.equal(historyPages().length - beforePrivate, uncompressed ? 0 : 1);
-  const beforeMixed = historyPages().length;
-  const mixed = await session.readHistory({ channel: 'private' });
-  assert.equal(mixed.messages.length, 2);
-  assert.equal(historyPages().length, beforeMixed, 'Different private peers must not share a compression context');
-  const sentBeforeResume = writes.length;
-  const current = await Promise.all(session.readHistories([
-    { channel: 'public', since: page.checkpoint }, { channel: 'private', since: mixed.checkpoint },
-  ]));
-  assert.deepEqual(current.map(result => result.checkpoint), [page.checkpoint, mixed.checkpoint]);
-  assert.ok(current.every(result => !result.messages.length));
-  assert.equal(writes.length - sentBeforeResume, 1);
-  assert.equal(writes.at(-1).lane, 1);
+  const privateHistoryError = await session.readHistory({channel: 'private'}).then(() => '', error => error.message);
+  assert.equal(privateHistoryError, 'invalid_request');
+  const deniedHistory = await rawRequest(OWNER, {type:'history', requestId:crypto.randomUUID(), channel:'private'}, () => false);
+  assert.equal(deniedHistory[0].type, 'error');
+  assert.equal(deniedHistory[0].error, 'invalid_request');
   console.log('ADD_PEER');
   const isOther = player => player.name === 'Other';
   const hasOther = event => event.type === 'presence' && event.players.some(isOther);
@@ -283,18 +308,8 @@ try {
   const resumed = await session.readHistory({ channel: 'public', since: checkpoint.to });
   assert.equal(resumed.reset, false);
   assert.deepEqual(resumed.messages, []);
-  const [newPublic, samePrivate] = await Promise.all(session.readHistories([
-    { channel: 'public', since: page.checkpoint }, { channel: 'private', since: mixed.checkpoint },
-  ]));
+  const newPublic = await session.readHistory({channel: 'public', since: page.checkpoint});
   assert.ok(newPublic.messages.some(message => message.id === echo.message.id));
-  assert.deepEqual(samePrivate.messages, []);
-  assert.equal(samePrivate.checkpoint, mixed.checkpoint);
-  // The public post advanced the database, but the private conversation has not changed.
-  const quiet = await session.readHistory({
-    channel: 'private', targetUuid: '22222222-2222-4222-8222-222222222222', since: privatePage.checkpoint,
-  });
-  assert.deepEqual(quiet.messages, []);
-  assert.equal(quiet.checkpoint, privatePage.checkpoint);
   // Interrupt one page chain by starting another on the same channel.
   let stale = await session.readHistory({ channel: 'public' });
   const other = await session.readHistory({ channel: 'public' });
@@ -304,23 +319,78 @@ try {
   const caughtUp = await session.readHistory({ channel: 'public', since: stale.checkpoint });
   assert.equal(caughtUp.checkpoint, stale.checkpoint);
   assert.ok(session.hasHistory);
-  // Discard the sender's accepted frame and close after the durable live echo. Two fresh
-  // authenticated transports probe the same IDs without retransmitting the private text.
+  // Leave the public pagination burst before issuing private requests with the same read allowance.
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  const target = {channel:'private', targetUuid:WRITER, name:'Writer'};
+  const writerSession = events.findLast(e => e.type === 'presence').players.find(p => p.playerUuid === WRITER).gameSession;
+  const consent = {sender:'', target:writerSession};
   const requestId = crypto.randomUUID();
-  const posted = await rawRequest(WRITER, {
-    type: 'send', channel: 'private', targetUuid: OWNER, requestId, text: '回执恢复',
-  }, event => event.type === 'message' && event.message.requestId === requestId);
+  const readable = session.send(target, '仅实时投递', requestId, consent);
+  assert.ok(readable.ok);
+  const copyDeadline = Date.now() + 5000;
+  while (!events.some(e => e.type === 'message' && e.message.requestId === requestId) && Date.now() < copyDeadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const copy = events.find(e => e.type === 'message' && e.message.requestId === requestId)?.message;
+  assert.deepEqual(copy?.content, [{text:'仅实时投递'}], JSON.stringify(
+    events.filter(event => event.type === 'error' && event.requestId === requestId),
+  ));
+  assert.ok(!copy.encrypted);
   const lookup = { type: 'receipts', requestIds: [requestId, crypto.randomUUID()] };
-  const [recovered, foreign] = await Promise.all([WRITER, OTHER].map(player =>
-    rawRequest(player, lookup, event => event.type === 'receipts')));
-  assert.deepEqual(recovered.items.map(item => [item.requestId, item.messageId]), [[requestId, posted.message.id]]);
-  assert.deepEqual(foreign.items, []);
-  // Each staff browser has its own authenticated WebSocket. A public message marks the end
-  // of the ordered broadcast so the ordinary member's absence check never races delivery.
+  for (const player of [WRITER, OTHER]) {
+    const result = await rawRequest(player, lookup, event => event.type === 'receipts');
+    assert.deepEqual(result.items, []);
+  }
+  const waitFor = async (condition, description) => {
+    const deadline = Date.now() + 8000;
+    while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(condition(), typeof description === 'function' ? description() : description);
+  };
   const staff = [browser(WRITER), browser(OTHER)];
   try {
+    const secret = '只有两个玩家的网页会话能读到 🌙';
+    await waitFor(() => events.findLast(e => e.type === 'presence')?.players
+      .some(p => p.playerUuid === WRITER && p.gameSession && !p.webConnections), 'Recipient is only online in game');
+    const absent = crypto.randomUUID();
+    assert.deepEqual(session.send(target, secret, absent), { ok: false, error: 'private_web_offline' });
+    const deniedOffline = await rawRequest(OTHER, { type: 'privateEndpoints', requestId: absent,
+      targetUuid: WRITER }, e => e.type === 'error');
+    assert.equal(deniedOffline.error, 'private_web_offline');
     for (const client of staff) client.session.retry();
     await Promise.all(staff.map(client => client.online));
+    await waitFor(() => owner.advertisedKeys > 0 && staff[0].advertisedKeys > 0 &&
+      events.findLast(e => e.type === 'presence')?.players
+        .some(p => p.playerUuid === WRITER && p.webConnections > 0), 'Both web endpoints advertised a key');
+    const encrypted = (stream, request) => stream.find(e => e.type === 'message' && e.message.encrypted &&
+      e.message.id === 'private:' + OWNER + ':' + request)?.message;
+    const sent = session.send(target, secret);
+    assert.ok(sent.ok);
+    await waitFor(() => encrypted(events, sent.requestId) && encrypted(staff[0].events, sent.requestId),
+      () => 'Both browsers must decrypt the explicitly sent message: ' + JSON.stringify(
+        [events, staff[0].events].map(stream => stream.filter(e => e.type === 'error' || e.requestId === sent.requestId)),
+      ));
+    assert.deepEqual(encrypted(staff[0].events, sent.requestId).content, [{text:secret}]);
+    assert.equal(encrypted(staff[1].events, sent.requestId), undefined);
+    assert.equal(encrypted(staff[0].events, absent), undefined);
+    await waitFor(() => owner.advertisedKeys > 1 && staff[0].advertisedKeys > 1,
+      'Both recipients replenished the consumed key');
+
+    console.log('WEB_ONLY');
+    const webOnly = () => {
+      const roster = events.findLast(e => e.type === 'presence')?.players ?? [];
+      return [OWNER, WRITER].every(id => roster.some(p => p.playerUuid === id && !p.gameSession && p.webConnections > 0));
+    };
+    await waitFor(webOnly, 'Both participants should now have web sessions only');
+    assert.equal(session.send(target, '不允许普通私聊', undefined, consent).error, 'private_required');
+    const denied = await rawRequest(OWNER, {type:'send',channel:'private',targetUuid:WRITER,
+      requestId:crypto.randomUUID(),text:'不允许普通私聊'}, e => e.type === 'error');
+    assert.equal(denied.error, 'private_required');
+    const webOnlyPost = session.send(target, '网页私聊');
+    assert.ok(webOnlyPost.ok);
+    await waitFor(() => encrypted(staff[0].events, webOnlyPost.requestId), () =>
+      'Web-only message must decrypt: ' + JSON.stringify([events,staff[0].events].map(stream =>
+        stream.filter(e => e.type === 'error' || e.requestId === webOnlyPost.requestId).map(e => [e.type,e.error]))));
+    assert.equal(encrypted(staff[1].events, webOnlyPost.requestId), undefined);
+
     // Stop consumption of the next history record and observe live delivery before releasing it.
     const paused = Promise.withResolvers();
     historyRead = paused.resolve;

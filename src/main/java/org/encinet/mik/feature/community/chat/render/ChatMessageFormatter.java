@@ -13,7 +13,6 @@ import org.encinet.mik.feature.community.chat.model.ChatContent;
 import org.encinet.mik.feature.community.chat.model.ChatItemSnapshot;
 import org.encinet.mik.feature.community.chat.model.ChatMessage;
 import org.encinet.mik.feature.community.chat.model.ChatOrigin;
-import org.encinet.mik.feature.community.chat.model.ChatNode;
 import org.encinet.mik.shared.util.TextBadge;
 import org.encinet.mik.shared.i18n.Language;
 import org.encinet.mik.shared.i18n.LanguageService;
@@ -27,7 +26,6 @@ import java.time.ZoneId;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
-import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 public final class ChatMessageFormatter {
@@ -60,12 +58,11 @@ public final class ChatMessageFormatter {
 
     public Component message(ChatMessage message, Presentation presentation, Language viewer, Key repeatIdentifier, String original) {
         var content = message.content().localized(key -> localized(viewer, key));
-        return message(message, presentation, viewer, render(content, presentation, viewer, (_, _) -> {}), repeatIdentifier,
+        return message(message, presentation, viewer, render(content, presentation, viewer), repeatIdentifier,
                 original == null ? content.plainText() : original);
     }
 
-    /** The native event may supply a body edited by another plugin. */
-    public Component message(ChatMessage message, Presentation presentation, Language viewer,
+    private Component message(ChatMessage message, Presentation presentation, Language viewer,
             Component body, Key repeatIdentifier, String copyText) {
         ChatSender sender = message.sender();
         PlayerView author = presentation.author();
@@ -93,14 +90,14 @@ public final class ChatMessageFormatter {
                 localized(viewer, Message.CHAT_COPY_HOVER), repeatIdentifier, message.createdAt());
     }
 
-    public Component content(ChatContent content, Presentation presentation, Language viewer, BiConsumer<Component, ChatNode> renderedNodes) {
-        return render(content.localized(message -> localized(viewer, message)), presentation, viewer, renderedNodes);
+    public Component content(ChatContent content, Presentation presentation, Language viewer) {
+        return render(content.localized(message -> localized(viewer, message)), presentation, viewer);
     }
 
-    private Component render(ChatContent content, Presentation presentation, Language viewer, BiConsumer<Component, ChatNode> renderedNodes) {
+    private Component render(ChatContent content, Presentation presentation, Language viewer) {
         return contentRenderer.render(content, new MinecraftChatContentRenderer.Context(
                 localized(viewer, Message.CHAT_ITEM_EMPTY_HOVER),
-                localized(viewer, Message.CHAT_MENTION_ALL_HOVER), presentation.items()), renderedNodes);
+                localized(viewer, Message.CHAT_MENTION_ALL_HOVER), presentation.items()));
     }
 
     private static PlayerSource socialSource(String platform) {

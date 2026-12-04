@@ -5,9 +5,9 @@ fn main() -> io::Result<()> {
     let output = Command::new(protoc)
         .arg("--version")
         .output()
-        .map_err(|error| io::Error::other(format!("could not run protoc 36.1: {error}")))?;
-    if !output.status.success() || output.stdout != b"libprotoc 36.1\n" {
-        return Err(io::Error::other("protoc must be pinned to 36.1"));
+        .map_err(|error| io::Error::other(format!("could not run protoc 36.2: {error}")))?;
+    if !output.status.success() || output.stdout != b"libprotoc 36.2\n" {
+        return Err(io::Error::other("protoc must be pinned to 36.2"));
     }
     println!("cargo:rerun-if-env-changed=PROTOC");
     // Watch imports as well as the entry points without keeping a second schema list.

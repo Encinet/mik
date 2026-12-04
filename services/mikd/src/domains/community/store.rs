@@ -11,7 +11,7 @@ use std::{
 use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio_rusqlite::{
     Connection as AsyncConnection,
-    rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig},
+    rusqlite::{Connection, OpenFlags, config::DbConfig},
 };
 
 pub struct CommunityStore {
@@ -183,9 +183,7 @@ fn initialize(connection: &mut Connection) -> Result<(), Error> {
         "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
          PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
     )?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    schema::initialize_or_validate(&transaction)?;
-    transaction.commit()?;
+    schema::initialize_or_validate(connection)?;
     connection.execute_batch("PRAGMA journal_mode=WAL;")?;
     Ok(())
 }

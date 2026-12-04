@@ -1,11 +1,11 @@
 use super::{
     model::{Destination, destination, player_snapshot, visibility_allows},
-    presence::{GameView, Peer, active_web_players},
+    presence::{GameView, active_web_players},
 };
 use crate::domains::community::BindingIndex;
 use mik_protocol::wire::{ChatEvent, ChatPlayer, ChatVisibility, ChatWebPeer, chat_record::Kind};
 use regex::Regex;
-use std::{ops::Range, sync::LazyLock};
+use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
 pub(super) const RESOLUTION_LIMIT: usize = 64;
 
@@ -24,42 +24,28 @@ fn word(ch: char) -> bool {
     }
 }
 
-fn name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-pub(super) fn valid_name(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(name_byte)
-}
-
-pub(super) fn candidates(
-    text: &str,
-    range: Range<usize>,
-) -> impl Iterator<Item = (Range<usize>, &str)> {
+pub(super) fn starts(text: &str, range: Range<usize>) -> impl Iterator<Item = usize> {
     text[range.clone()]
         .match_indices('@')
         .filter_map(move |(offset, _)| {
             let start = range.start + offset;
-            if text[..start].ends_with(|ch| word(ch) || "@/:#".contains(ch)) {
-                return None;
-            }
-            let tail = text[start + 1..range.end].trim_start_matches([' ', '\t']);
-            let length = tail.bytes().take_while(|byte| name_byte(*byte)).count();
-            let name = &tail[..length];
-            if !valid_name(name) {
-                return None;
-            }
-            let end = range.end - tail.len() + length;
-            let rest = &text[end..];
-            if rest.starts_with(|ch| word(ch) || ch == '@')
-                || rest.strip_prefix(':').is_some_and(|rest| {
-                    rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '[')
-                })
-            {
-                return None;
-            }
-            Some((start..end, name))
+            (!text[..start].ends_with(|ch| word(ch) || "@/:#".contains(ch))).then_some(start)
         })
+}
+
+pub(super) fn boundary(rest: &str) -> bool {
+    !rest.starts_with(|ch| word(ch) || ch == '@')
+        && !rest.strip_prefix(':').is_some_and(|tail| {
+            tail.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '[')
+        })
+}
+
+// Simple case equivalence compares one scalar at a time, preserving source byte offsets.
+fn fold(ch: char) -> char {
+    let mut upper = ch.to_uppercase();
+    let first = upper.next().unwrap_or(ch);
+    let single = if upper.next().is_none() { first } else { ch };
+    single.to_lowercase().next().unwrap_or(single)
 }
 
 /// Resolves Minecraft account names against the audience of an already restricted event.
@@ -70,7 +56,7 @@ pub(super) struct Lookup<'a> {
     author: Option<&'a str>,
     destination: Destination<'a>,
     visibility: Option<&'a ChatVisibility>,
-    peers: Option<Vec<Peer<'a>>>,
+    names: Option<HashMap<String, Option<&'a ChatPlayer>>>,
 }
 
 impl<'a> Lookup<'a> {
@@ -95,41 +81,69 @@ impl<'a> Lookup<'a> {
                 .map(|player| player.id.as_str()),
             destination: destination(record).ok()?,
             visibility: entry.visibility.as_ref(),
-            peers: None,
+            names: None,
         })
     }
 
-    pub(super) fn resolve(&mut self, name: &str) -> Option<ChatPlayer> {
-        self.resolve_name(name, true)
-    }
-
-    /// Paper already interpreted the local participant list. Complete only an offline identity.
-    pub(super) fn resolve_offline(&mut self, name: &str) -> Option<ChatPlayer> {
-        if !self.allows_offline() {
+    pub(super) fn resolve(
+        &mut self,
+        text: &str,
+        range: Range<usize>,
+    ) -> Option<(usize, ChatPlayer)> {
+        let tail = text[range.clone()].trim_start_matches([' ', '\t']);
+        let start = range.end - tail.len();
+        let names = self.names.get_or_insert_with(|| {
+            let mut names = HashMap::new();
+            for peer in self.game.peers(self.author.unwrap_or_default(), self.web) {
+                let id = peer.player.id.as_str();
+                if Some(id) != self.author
+                    && self.destination.includes(id, peer.staff)
+                    && visibility_allows(self.visibility, id)
+                {
+                    names
+                        .entry(peer.player.name.chars().map(fold).collect())
+                        .and_modify(|owner| *owner = None)
+                        .or_insert(Some(peer.player));
+                }
+            }
+            names
+        });
+        let mut key = String::new();
+        let mut best = None;
+        let mut units = 0;
+        let mut ambiguous = false;
+        for (offset, ch) in tail.char_indices() {
+            units += ch.len_utf16();
+            if units > 64 {
+                break;
+            }
+            key.push(fold(ch));
+            let end = start + offset + ch.len_utf8();
+            if boundary(&text[end..])
+                && let Some(owner) = names.get(&key)
+            {
+                ambiguous |= owner.is_none();
+                if let Some(player) = owner {
+                    best = Some((end, (*player).clone()));
+                }
+            }
+        }
+        if best.is_some() || ambiguous {
+            return best;
+        }
+        let len = tail
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if !(1..=16).contains(&len) || !boundary(&text[start + len..]) {
             return None;
         }
-        self.resolve_name(name, false)
+        self.offline(&tail[..len])
+            .map(|player| (start + len, player))
     }
 
-    fn allows_offline(&self) -> bool {
-        matches!(self.destination, Destination::Public) && self.visibility.is_none()
-    }
-
-    fn resolve_name(&mut self, name: &str, allow_live: bool) -> Option<ChatPlayer> {
-        let peers = self
-            .peers
-            .get_or_insert_with(|| self.game.peers(self.author.unwrap_or_default(), self.web));
-        let mut candidates = peers.iter().filter(|peer| {
-            let id = peer.player.id.as_str();
-            peer.player.name.eq_ignore_ascii_case(name)
-                && self.destination.includes(id, peer.staff)
-                && visibility_allows(self.visibility, id)
-                && Some(id) != self.author
-        });
-        if let Some(peer) = candidates.next() {
-            return (allow_live && candidates.next().is_none()).then(|| peer.player.clone());
-        }
-        if !self.allows_offline() {
+    fn offline(&self, name: &str) -> Option<ChatPlayer> {
+        if !matches!(self.destination, Destination::Public) || self.visibility.is_some() {
             return None;
         }
         let binding = self.bindings?.named(name)?;

@@ -45,7 +45,8 @@ mod tests {
             .arg(root.join(SOCKET))
             .arg(fs::metadata(root).unwrap().uid().to_string())
             .arg(root)
-            .env("TOKIO_WORKER_THREADS", "2");
+            .env("TOKIO_WORKER_THREADS", "2")
+            .env("MIKDATA_TO_MIKD_CHAT_TOKEN", "A".repeat(43));
         command
     }
 
@@ -569,13 +570,33 @@ mod tests {
     }
 
     #[test]
+    fn missing_or_invalid_chat_secret_leaves_the_private_api_and_ipc_available() {
+        for token in [None, Some("not-a-key")] {
+            let directory = private_directory();
+            let root = directory.path();
+            let mut command = command(root, "serve");
+            command
+                .args(["0", "0"])
+                .env_remove("MIKDATA_TO_MIKD_CHAT_TOKEN");
+            if let Some(token) = token {
+                command.env("MIKDATA_TO_MIKD_CHAT_TOKEN", token);
+            }
+            let mut daemon = Daemon::start(root, &mut command);
+            let status = daemon.status(root);
+            assert_core_ready(&status);
+            assert!(status.web_api_port > 0);
+            assert_eq!(status.web_chat_port, 0);
+            assert!(!root.join("web-chat-ml-dsa-87.key").exists());
+        }
+    }
+
+    #[test]
     fn occupied_api_port_does_not_start_websocket_or_stop_ipc() {
         let directory = private_directory();
         let root = directory.path();
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port().to_string();
-        let p256_key = root.join("web-chat-p256.key");
-        let ml_dsa_key = root.join("web-chat-ml-dsa.key");
+        let ml_dsa_key = root.join("web-chat-ml-dsa-87.key");
         let configured = |action| {
             let mut command = command(root, action);
             command.args([&port, "0"]);
@@ -590,10 +611,10 @@ mod tests {
         let status = daemon.status(root);
         assert_core_ready(&status);
         assert_eq!((status.web_api_port, status.web_chat_port), (0, 0));
-        assert!(!p256_key.exists() && !ml_dsa_key.exists());
         let log = fs::read_to_string(root.join("daemon.log")).unwrap();
         assert!(log.contains("Web API unavailable"), "{log}");
         assert!(log.contains("WebSocket not started"), "{log}");
+        assert!(!ml_dsa_key.exists());
     }
 
     #[tokio::test]
@@ -602,8 +623,7 @@ mod tests {
         let client = http();
         for (port, key_name) in [
             (occupied.local_addr().unwrap().port(), None),
-            (0, Some("web-chat-p256.key")),
-            (0, Some("web-chat-ml-dsa.key")),
+            (0, Some("web-chat-ml-dsa-87.key")),
         ] {
             let directory = private_directory();
             let root = directory.path();
@@ -622,8 +642,7 @@ mod tests {
             if let Some(key) = &key {
                 assert_eq!(fs::read(key).unwrap(), corrupt_key);
             } else {
-                assert!(!root.join("web-chat-p256.key").exists());
-                assert!(!root.join("web-chat-ml-dsa.key").exists());
+                assert!(!root.join("web-chat-ml-dsa-87.key").exists());
             }
             let log = fs::read_to_string(root.join("daemon.log")).unwrap();
             let cause = key.as_ref().map_or_else(
@@ -648,6 +667,47 @@ mod tests {
                 "unavailable"
             );
         }
+    }
+
+    #[test]
+    fn serve_rejects_unsupported_chat_history_before_exposing_listeners() {
+        use std::os::unix::net::UnixDatagram;
+        let directory = private_directory();
+        let root = directory.path();
+        let path = root.join("chat-messages-v6.sqlite");
+        let db = tokio_rusqlite::rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA application_id=0x4d494b48; PRAGMA user_version=7;")
+            .unwrap();
+        drop(db);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let notify_path = root.join("notify");
+        let notify = UnixDatagram::bind(&notify_path).unwrap();
+        notify.set_nonblocking(true).unwrap();
+        let mut daemon = Daemon::start(
+            root,
+            command(root, "serve").env("NOTIFY_SOCKET", notify_path),
+        );
+        let deadline = Instant::now() + WAIT;
+        loop {
+            assert!(!root.join(SOCKET).exists());
+            assert!(!root.join("mikd.admin.sock").exists());
+            assert_eq!(
+                notify.recv(&mut [0; 256]).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            if let Some(exit) = daemon.0.try_wait().unwrap() {
+                assert!(!exit.success());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(25));
+        }
+        let log = fs::read_to_string(root.join("daemon.log")).unwrap();
+        assert!(
+            log.contains("unsupported history database version or application ID"),
+            "{log}"
+        );
     }
 
     #[test]

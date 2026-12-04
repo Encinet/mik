@@ -107,10 +107,13 @@ pub(crate) fn link_reference(
     runs: Vec<ChatTextRun>,
     automatic: bool,
 ) -> ChatReference {
+    let uri = uri.into();
+    let resource = if automatic { links::resource(&uri) } else { "" };
     ChatReference {
         runs,
         target: Some(ReferenceTarget::Link(Link {
-            uri: uri.into(),
+            resource: resource.into(),
+            uri,
             automatic,
         })),
     }
@@ -331,7 +334,7 @@ pub(super) fn valid_runs(runs: &[ChatTextRun]) -> bool {
     (1..=256).contains(&runs.len()) && runs.iter().all(valid_run)
 }
 
-fn valid_run(run: &ChatTextRun) -> bool {
+pub(super) fn valid_run(run: &ChatTextRun) -> bool {
     valid_style(run.style) && valid_text(&run.text)
 }
 
@@ -351,7 +354,7 @@ fn valid_style(style: Option<ChatTextStyle>) -> bool {
     })
 }
 
-fn validate_player(player: &ChatPlayer) -> Result<(), HistoryError> {
+pub(super) fn validate_player(player: &ChatPlayer) -> Result<(), HistoryError> {
     uuid(&player.id)?;
     if player.name.trim().is_empty()
         || player.name.encode_utf16().count() > 64
@@ -375,6 +378,13 @@ pub(crate) fn valid_game_roster(peers: &[ChatGamePeer]) -> bool {
         peer.player
             .as_ref()
             .is_some_and(|player| validate_player(player).is_ok() && unique.insert(&player.id))
+            && if peer.eligible {
+                Uuid::try_parse(&peer.chat_session).is_ok_and(|id| {
+                    id.get_version_num() == 4 && id.to_string() == peer.chat_session
+                })
+            } else {
+                peer.chat_session.is_empty()
+            }
             && peer.visible_to.as_ref().is_none_or(|bits| {
                 let full_bytes = peers.len() / 8;
                 let remainder = peers.len() % 8;

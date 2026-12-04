@@ -14,7 +14,7 @@ pub(super) const HISTORY: u8 = 2;
 pub(super) const HISTORY_DONE: u8 = 4;
 pub(super) const HISTORY_ABORT: u8 = 5;
 pub(super) const MAX_RECORDS: u32 = 16_384;
-pub(super) const MAX_INPUT: usize = record::MAX_REQUEST + 5 + crypto::TAG_SIZE;
+pub(super) const MAX_INPUT: usize = 32 * 1024 + 5 + crypto::TAG_SIZE;
 
 #[derive(Clone)]
 pub(super) struct Output {
@@ -94,7 +94,7 @@ impl Output {
         if self.stop.is_cancelled() || writer.sent >= MAX_RECORDS {
             return Err(invalid());
         }
-        let bytes = writer.outgoing.seal(clear, &[])?;
+        let bytes = writer.outgoing.seal(clear)?;
         writer.sent += 1;
         timeout(IO_TIMEOUT, writer.socket.send(Message::binary(bytes))).await??;
         drop(guard.disarm());

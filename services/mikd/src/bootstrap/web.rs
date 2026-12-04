@@ -57,7 +57,11 @@ struct WebSocket {
 }
 
 impl WebSocket {
-    async fn open(config: WebChatConfig, chat: Option<&Arc<ChatService>>) -> io::Result<Self> {
+    async fn open(
+        config: WebChatConfig,
+        chat: Option<&Arc<ChatService>>,
+        game: Arc<crate::game::GameBridge>,
+    ) -> io::Result<Self> {
         let chat = chat
             .cloned()
             .ok_or_else(|| io::Error::other("shared chat history unavailable"))?;
@@ -67,9 +71,8 @@ impl WebSocket {
                 format!("bind TCP port {}: {error}", config.port),
             )
         })?;
-        let identity =
-            spawn_blocking(move || Identity::open(&config.p256_key, &config.ml_dsa_key)).await??;
-        let chat = WebChat::open(chat)?;
+        let identity = spawn_blocking(move || Identity::open(&config.ml_dsa_key)).await??;
+        let chat = WebChat::open(chat, game, config.control_token)?;
         eprintln!("mikd Web chat public key: {}", identity.public_key());
         Ok(Self {
             bound,
@@ -95,6 +98,7 @@ impl Web {
         api_port: Option<u16>,
         socket: Option<WebChatConfig>,
         chat: Option<&Arc<ChatService>>,
+        game: Arc<crate::game::GameBridge>,
     ) -> Option<Self> {
         let port = api_port?;
         let api = match Bound::open(port).await {
@@ -108,7 +112,7 @@ impl Web {
             }
         };
         let socket = if let Some(config) = socket {
-            match WebSocket::open(config, chat).await {
+            match WebSocket::open(config, chat, game).await {
                 Ok(socket) => Some(socket),
                 Err(error) => {
                     eprintln!("mikd WebSocket unavailable until restart: {error}");

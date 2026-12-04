@@ -1,18 +1,13 @@
 package org.encinet.mik.feature.community.chat.game;
 
-import org.encinet.mik.feature.community.chat.settings.ChatSettingsStore;
-import org.encinet.mik.feature.community.chat.game.ChatRelay.Outcome;
-import org.encinet.mik.feature.community.chat.model.ChatDelivery;
-import org.encinet.mik.feature.community.chat.input.AdventureComponentImporter;
-import org.encinet.mik.feature.community.chat.model.ChatAudience;
-import org.encinet.mik.feature.community.chat.game.GameChatDirectory.Participant;
-import org.encinet.mik.shared.menu.MenuPanel;
-
-import io.papermc.paper.event.player.AsyncChatEvent;
-import io.papermc.paper.event.player.PlayerCustomClickEvent;
 import io.papermc.paper.connection.PlayerGameConnection;
+import io.papermc.paper.event.player.AbstractChatEvent;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import io.papermc.paper.event.player.ChatEvent;
+import io.papermc.paper.event.player.PlayerCustomClickEvent;
 import io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.chat.SignedMessage;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -21,34 +16,44 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
-import org.bukkit.event.HandlerList;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
+import org.encinet.mik.feature.community.chat.game.ChatRelay.Outcome;
+import org.encinet.mik.feature.community.chat.game.GameChatDirectory.Participant;
+import org.encinet.mik.feature.community.chat.input.AdventureComponentImporter;
+import org.encinet.mik.feature.community.chat.input.GameChatInput;
 import org.encinet.mik.feature.community.chat.menu.ChatSettingsMenu;
+import org.encinet.mik.feature.community.chat.model.ChatAudience;
 import org.encinet.mik.feature.community.chat.model.ChatChannel;
 import org.encinet.mik.feature.community.chat.model.ChatContent;
-import org.encinet.mik.feature.community.chat.model.ChatMessage;
+import org.encinet.mik.feature.community.chat.model.ChatDelivery;
 import org.encinet.mik.feature.community.chat.model.ChatMentions;
-import org.encinet.mik.feature.community.chat.model.ChatPresence;
-import org.encinet.mik.feature.community.chat.input.AuthorizedChatMarkup;
-import org.encinet.mik.feature.community.chat.parse.ChatProcessor;
-import org.encinet.mik.feature.community.chat.model.ChatNode;
+import org.encinet.mik.feature.community.chat.model.ChatMessage;
 import org.encinet.mik.feature.community.chat.model.ChatMessageId;
+import org.encinet.mik.feature.community.chat.model.ChatNode;
 import org.encinet.mik.feature.community.chat.model.ChatOrigin;
-import org.encinet.mik.feature.community.chat.model.ChatProcessingContext;
+import org.encinet.mik.feature.community.chat.model.ChatPlaceholder;
+import org.encinet.mik.feature.community.chat.model.ChatPresence;
 import org.encinet.mik.feature.community.chat.model.ChatSender;
-import org.encinet.mik.feature.community.chat.render.ChatMessageFormatter;
+import org.encinet.mik.feature.community.chat.model.ChatStyle;
 import org.encinet.mik.feature.community.chat.render.ChatMessageFormatter.Presentation;
+import org.encinet.mik.feature.community.chat.render.ChatMessageFormatter;
+import org.encinet.mik.feature.community.chat.settings.ChatSettingsStore;
+import org.encinet.mik.feature.player.guidance.TipScope;
+import org.encinet.mik.feature.player.profile.PlayerNameTagRenderer;
+import org.encinet.mik.feature.player.profile.PlayerSourceRenderer;
 import org.encinet.mik.shared.i18n.Language;
 import org.encinet.mik.shared.i18n.LanguageService;
 import org.encinet.mik.shared.i18n.Message;
-import org.encinet.mik.feature.player.profile.PlayerSourceRenderer;
-import org.encinet.mik.feature.player.profile.PlayerNameTagRenderer;
-import org.encinet.mik.feature.player.guidance.TipScope;
+import org.encinet.mik.shared.menu.MenuPanel;
+import org.encinet.mik.shared.role.RolePermissions;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -58,9 +63,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.time.Instant;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 
@@ -70,14 +76,14 @@ public final class GameChatController implements Listener {
     private final Predicate<UUID> allowance;
     private final GameChatService messages;
     private final AdventureComponentImporter componentImporter = new AdventureComponentImporter();
-    private final ChatProcessor processor = new ChatProcessor(new AuthorizedChatMarkup()::parse);
+    private final GameChatInput input = new GameChatInput();
     private final Set<Player> announced = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private final Plugin plugin;
     private final LanguageService languageService;
     private final GameMentionNotifier mentionNotifier;
     private final ChatSettingsStore settingsStore;
-    private final GameChatSessions sessions;
+    private final GameChatPresentation gamePresentation;
     private final ChatSettingsMenu settingsMenu;
     private final ChatMessageFormatter formatter;
     private final ChatDelayScheduler delayScheduler;
@@ -85,7 +91,7 @@ public final class GameChatController implements Listener {
     private final ChatRepeatActionStore repeatActionStore = new ChatRepeatActionStore();
     private final Consumer<Player> privateCommandSent;
     private final BiPredicate<UUID, String> menuChatInput;
-    private final Map<AsyncChatEvent, PendingChatTransaction> pendingTransactions =
+    private final Map<SignedMessage, NativeRoute> pendingTransactions =
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<UUID, ChatChannelState> channelStates =
             new ConcurrentHashMap<>();
@@ -105,20 +111,17 @@ public final class GameChatController implements Listener {
         this.mentionNotifier = mentionNotifier;
         this.settingsStore = settingsStore;
         this.menuChatInput = java.util.Objects.requireNonNull(menuChatInput, "menuChatInput");
-        this.sessions = new GameChatSessions(plugin, directory, languageService, nameTags, sources);
+        this.gamePresentation = new GameChatPresentation(languageService, nameTags, sources);
         this.messages = java.util.Objects.requireNonNull(messages, "messages");
         this.settingsMenu = new ChatSettingsMenu(languageService, settingsStore);
         this.formatter = new ChatMessageFormatter(languageService, sources);
-        this.delayScheduler = new ChatDelayScheduler(plugin, languageService, settingsStore,
-                this::sendMessage, this::sendDelayedPreview);
+        this.delayScheduler = new ChatDelayScheduler(plugin, languageService, settingsStore);
         privateCommandSent = ChatTips.privateChannel(plugin, tips, this::isPublicChannel);
     }
 
     public void enable() {
-        sessions.enable();
         delayScheduler.enable();
         for (Player player : Bukkit.getOnlinePlayers()) {
-            settingsStore.get(player.getUniqueId());
             if (directory.eligible(player)) announced.add(player);
         }
         Bukkit.getPluginManager().registerEvents(this, plugin);
@@ -129,7 +132,6 @@ public final class GameChatController implements Listener {
     public void disable() {
         active = false;
         HandlerList.unregisterAll(this);
-        sessions.close();
         delayScheduler.close();
         pendingTransactions.clear();
         repeatActionStore.clear();
@@ -169,37 +171,39 @@ public final class GameChatController implements Listener {
                 ? !channelAudience.contains(viewer)
                 : state.channel() != ChatChannel.PUBLIC || !directory.canSee(null, sender.getUniqueId()));
         Set<Player> viewers = playersIn(event.viewers());
-        // A delayed event becomes a new game draft, but cannot escape a restriction already applied to it.
-        var scope = !gameOnly && GameChatService.sameSessions(viewers, channelAudience)
-                ? GameChatService.Scope.CURRENT : GameChatService.Scope.limited(viewers);
-        if (!allowGameMessage(sender) || delayScheduler.queue(sender, event.message(), state, scope, null)) {
+        if (!allowGameMessage(sender)) {
             event.setCancelled(true);
             return;
         }
-
-        var draft = prepareMessage(sender, event.message(), route, scope.select(expected).keySet(), scope.mayShare());
-        if (draft == null) {
-            event.setCancelled(true);
-            return;
-        }
-        boolean remoteDirect = scope.mayShare() && draft.message().targetId() != null
-                && !expected.containsKey(draft.message().targetId());
-        prepareGameEvent(event, draft, channelAudience, scope.mayShare(), remoteDirect, gameOnly);
+        pendingTransactions.put(event.signedMessage(), new NativeRoute(sender, state, channelAudience, viewers, gameOnly));
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onChatCommit(AsyncChatEvent event) {
-        PendingChatTransaction transaction = pendingTransactions.remove(event);
-        if (transaction != null && !event.isCancelled()) {
-            commit(event.getPlayer(), transaction, event.message(), playersIn(event.viewers()));
+    /** Compatibility hook for Paper's final synchronous chat event, fired after AsyncChatEvent. */
+    @Deprecated
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onSynchronousChat(ChatEvent event) {
+        acceptNative(event);
+    }
+
+    void acceptNative(AbstractChatEvent event) {
+        var route = pendingTransactions.remove(event.signedMessage());
+        if (event.isCancelled()) return;
+        if (route == null || event.getPlayer() != route.sender()) {
+            event.setCancelled(true);
+            return;
         }
+        NativeChatDelivery.handoff(event, (body, delivery) -> {
+            var finalViewers = playersIn(delivery.viewers());
+            var permitted = GameChatService.sessions(finalViewers.stream().filter(route.viewers()::contains).toList());
+            boolean share = !route.gameOnly() && GameChatService.sameSessions(route.viewers(), route.channelAudience())
+                    && GameChatService.sameSessions(finalViewers, route.channelAudience());
+            submit(route.sender(), body, route.state(), new GameChatService.Scope(Optional.of(permitted), share), null, delivery);
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        settingsStore.get(player.getUniqueId());
-        sessions.joined(player);
         if (directory.eligible(player) && announced.add(player)) publishPresence(player, true);
     }
 
@@ -214,7 +218,6 @@ public final class GameChatController implements Listener {
         delayScheduler.cancel(playerId);
         repeatTracker.forget(playerId);
         repeatActionStore.forgetPrivateActions(playerId);
-        sessions.forget(player);
         plugin.getServer().getScheduler().runTask(plugin, () -> informPrivateChannelsTargeting(playerId));
     }
 
@@ -222,10 +225,6 @@ public final class GameChatController implements Listener {
         if (!directory.allowed(player.getUniqueId(), player.getName())) return;
         messages.publishPresence(new ChatPresence(ChatMessageId.random(), Instant.now(), player.getUniqueId(),
                 player.getName(), joined));
-    }
-
-    public void openSettingsMenu(Player player) {
-        settingsMenu.open(player);
     }
 
     public MenuPanel settingsPanel(Player player, Runnable redraw) {
@@ -246,78 +245,6 @@ public final class GameChatController implements Listener {
         }
         return new ResolvedChannel(ChatAudience.of(state.channel(), author, peer.playerUuid()),
                 ChatSender.minecraft(peer.playerUuid(), peer.name()));
-    }
-
-    private boolean wouldRepeat(ChatMessage message, String text) {
-        UUID sender = message.sender().minecraftId().orElseThrow();
-        return switch (message.channel()) {
-            case PUBLIC -> repeatTracker.wouldRepeatPublic(sender, text);
-            case STAFF -> repeatTracker.wouldRepeatStaff(sender, text);
-            case PRIVATE -> repeatTracker.wouldRepeatPrivate(sender, message.targetId(), text);
-        };
-    }
-
-    private ChatRepeatActionStore.PendingAction prepareRepeat(ChatMessage message, String text) {
-        return switch (message.channel()) {
-            case PUBLIC -> repeatActionStore.preparePublic(text);
-            case STAFF -> repeatActionStore.prepareStaff(text);
-            case PRIVATE -> repeatActionStore.preparePrivate(text, message.sender().minecraftId().orElseThrow(), message.targetId());
-        };
-    }
-
-    /** Retain parsed labels so unchanged subtrees keep their semantics after other plugins edit the event. */
-    private void prepareGameEvent(AsyncChatEvent event, PreparedChat draft, Set<Player> channelAudience,
-            boolean fullAudience, boolean remoteDirect, boolean gameOnly) {
-        ChatMessage message = draft.message();
-        var repeat = fullAudience && !remoteDirect && wouldRepeat(message, draft.source())
-                && directory.globallyVisible(message.audience(), message.sender().minecraftId().orElseThrow())
-                ? new NativeRepeat(prepareRepeat(message, draft.source())) : null;
-        Map<Component, ChatNode> renderedNodes = new IdentityHashMap<>();
-        Component renderedBody = formatter.content(message.content(), draft.presentation(),
-                sessions.viewerLanguage(event.getPlayer()), renderedNodes::put);
-        event.message(renderedBody);
-        pendingTransactions.put(event, new PendingChatTransaction(draft, renderedBody, renderedNodes, channelAudience, repeat, gameOnly));
-        event.renderer((sender, _, rendered, viewer) -> {
-            boolean edited = !renderedBody.equals(rendered);
-            var language = sessions.viewerLanguage(viewer);
-            Key action = !edited && repeat != null && repeat.visible ? repeat.action.identifier() : null;
-            var line = formatter.message(message, draft.presentation(), language, rendered, action,
-                    edited ? PlainTextComponentSerializer.plainText().serialize(rendered) : draft.source());
-            if (!remoteDirect || viewer != sender) return line;
-            var pending = Component.text(languageService.t(language, Message.CHAT_PRIVATE_WEB_PENDING) + " ", NamedTextColor.YELLOW);
-            return Component.empty().append(pending).append(line);
-        });
-    }
-
-    private void commit(Player sender, PendingChatTransaction transaction, Component finalBody, Set<Player> finalViewers) {
-        var draft = transaction.draft();
-        ChatMessage message = draft.message();
-        boolean edited = !transaction.renderedBody().equals(finalBody);
-        if (edited) {
-            try {
-                var content = componentImporter.importFinal(finalBody, transaction.renderedNodes());
-                if (content.plainText().isBlank()) return;
-                message = message.withContent(content);
-            } catch (IllegalArgumentException invalid) {
-                plugin.getLogger().log(Level.WARNING, "Could not interpret final game chat " + message.id().value(), invalid);
-                return;
-            }
-        }
-        ChatMessage accepted = message;
-        var scope = transaction.gameOnly() ? GameChatService.Scope.limited(finalViewers)
-                : GameChatService.Scope.nativeEvent(finalViewers, transaction.channelAudience());
-        var repeat = transaction.repeat();
-        if (repeat != null) repeat.visible = !edited && scope.mayShare();
-        publish(sender, accepted, scope, recipients -> {
-            if (recipients.players().isEmpty()) return;
-            rememberPrivateConversation(accepted, recipients);
-            if (!edited && recipients.unrestricted()) {
-                recordRepeat(accepted, draft.source());
-                if (repeat != null && repeat.visible) repeatActionStore.commit(repeat.action);
-            }
-            mentionNotifier.notifyRecipients(accepted.sender(), draft.presentation().authorColor(),
-                    ChatMentions.fromContent(accepted.content()), recipients.players().values());
-        });
     }
 
     void toggleStaff(Player player) {
@@ -356,7 +283,7 @@ public final class GameChatController implements Listener {
         if (current != null && current.channel() == ChatChannel.PRIVATE && target.playerUuid().equals(current.targetId())) {
             switchPublic(sender); return;
         }
-        channelStates.put(sender.getUniqueId(), ChatChannelState.privateChannel(target.playerUuid(), target.name()));
+        channelStates.put(sender.getUniqueId(), ChatChannelState.privateChannel(target.playerUuid()));
         sender.sendMessage(Component.text(languageService.t(sender, Message.CHAT_PRIVATE_ENTER, target.name()), NamedTextColor.GREEN));
     }
 
@@ -368,7 +295,7 @@ public final class GameChatController implements Listener {
         if (target.playerUuid().equals(sender.getUniqueId())) {
             sender.sendMessage(Component.text(languageService.t(sender, Message.CHAT_PRIVATE_SELF), NamedTextColor.RED)); return;
         }
-        submitCommand(sender, plainMessage, ChatChannelState.privateChannel(target.playerUuid(), target.name()),
+        submitCommand(sender, plainMessage, ChatChannelState.privateChannel(target.playerUuid()),
                 isPublicChannel(sender) ? privateCommandSent : null);
     }
 
@@ -408,26 +335,22 @@ public final class GameChatController implements Listener {
             sender.sendMessage(Component.text(languageService.t(sender, Message.CHAT_PRIVATE_NO_REPLY_TARGET), NamedTextColor.RED));
             return;
         }
-        submitCommand(sender, plainMessage, ChatChannelState.privateChannel(target.playerUuid(), target.name()), null);
+        submitCommand(sender, plainMessage, ChatChannelState.privateChannel(target.playerUuid()), null);
     }
 
-    private PreparedChat prepareMessage(Player sender, Component body, ResolvedChannel route, Set<UUID> gameViewers,
-            boolean mayShare) {
-        UUID author = sender.getUniqueId();
-        var mentions = directory.mentions(author, route.audience(), gameViewers, mayShare);
-        var inputState = sessions.input(sender);
-        ChatProcessingContext context = inputState.context(mentions);
-        if (mayShare && route.audience().channel() == ChatChannel.PUBLIC && directory.globallyVisible(route.audience(), author))
-            context = context.withBoundPlayerMentions();
-        var input = componentImporter.importComponent(body);
-        String source = input.plainText().strip();
+    private PreparedChat prepareMessage(Player sender, Component body, ResolvedChannel route) {
+        var imported = componentImporter.importComponent(body);
+        String source = imported.plainText().strip();
         if (source.isEmpty() || source.length() > 4_000) return null;
-        var parsed = directory.gameOnly(author) ? ChatContent.plain(source) : processor.process(input, context);
-        if (parsed.plainText().isBlank()) return null;
+        boolean confined = directory.gameOnly(sender.getUniqueId());
+        var content = confined ? new ChatContent(List.of(new ChatNode.Text(source,
+                ChatStyle.EMPTY, true))) : input.markup(imported, RolePermissions.isMember(sender));
+        if (content.plainText().isBlank()) return null;
         var message = new ChatMessage(ChatMessageId.random(), ChatOrigin.Player.MINECRAFT,
-                ChatSender.minecraft(author, sender.getName()), route.audience().channel(), route.target(),
-                Instant.now(), parsed);
-        return new PreparedChat(message, source, sessions.presentation(message, inputState.hovers()));
+                ChatSender.minecraft(sender.getUniqueId(), sender.getName()), route.audience().channel(), route.target(),
+                Instant.now(), content);
+        var inventory = input.inventory(sender, content);
+        return new PreparedChat(message, source, gamePresentation.presentation(message, inventory.hovers()), inventory);
     }
 
     private Set<Player> playersIn(Set<Audience> viewers) {
@@ -440,53 +363,58 @@ public final class GameChatController implements Listener {
         if (lastPrivatePartner.size() > 2048) lastPrivatePartner.keySet().removeIf(id -> Bukkit.getPlayer(id) == null);
     }
 
-    private void sendDelayedPreview(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope) {
-        UUID author = sender.getUniqueId();
-        var audience = ChatAudience.of(state.channel(), author, state.targetId());
-        var expected = directory.gameRecipients(audience, author, Optional.empty());
-        var target = state.targetId() == null ? null : ChatSender.minecraft(state.targetId(), state.targetName());
-        var draft = prepareMessage(sender, body, new ResolvedChannel(audience, target),
-                scope.select(expected).keySet(), scope.mayShare());
+    private void sendDelayedPreview(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope,
+            BooleanSupplier pending) {
+        var route = resolveChannel(sender, state);
+        if (route == null) return;
+        var draft = prepareMessage(sender, body, route);
         if (draft == null) return;
-        sender.sendMessage(Component.text(languageService.t(sender, Message.CHAT_DELAY_PREVIEW_MARKER) + " ", NamedTextColor.YELLOW)
-                .append(formatter.message(draft.message(), draft.presentation(), sessions.viewerLanguage(sender),
-                        null, draft.source())));
+        resolve(sender, draft, scope, (message, _) -> {
+            if (pending.getAsBoolean()) sender.sendMessage(Component.text(languageService.t(sender, Message.CHAT_DELAY_PREVIEW_MARKER) + " ", NamedTextColor.YELLOW)
+                        .append(formatter.message(message, draft.presentation(), gamePresentation.viewerLanguage(sender), null, draft.source())));
+        });
     }
 
     private void submitCommand(Player player, String text, ChatChannelState state, Consumer<Player> onAccepted) {
         if (directory.gameOnly(player.getUniqueId()) || !directory.eligible(player) || !allowGameMessage(player)) return;
-        var body = Component.text(text);
-        var scope = GameChatService.Scope.CURRENT;
-        if (!delayScheduler.queue(player, body, state, scope, onAccepted))
-            sendMessage(player, body, state, scope, onAccepted);
+        submit(player, Component.text(text), state, GameChatService.Scope.CURRENT, onAccepted, null);
+    }
+
+    private void submit(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope,
+            Consumer<Player> onAccepted, NativeChatDelivery nativeDelivery) {
+        delayScheduler.submit(sender, pending -> sendDelayedPreview(sender, body, state, scope, pending),
+                () -> sendMessage(sender, body, state, scope, onAccepted, nativeDelivery));
     }
 
     private void sendMessage(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope,
-            Consumer<Player> onAccepted) {
+            Consumer<Player> onAccepted, NativeChatDelivery nativeDelivery) {
         if (!directory.eligible(sender)) return;
         if (directory.gameOnly(sender.getUniqueId()) && (state.channel() != ChatChannel.PUBLIC || scope.mayShare())) return;
         var route = resolveChannel(sender, state);
         if (route == null) return;
-        var expected = directory.gameRecipients(route.audience(), sender.getUniqueId(), Optional.empty());
-        var draft = prepareMessage(sender, body, route, scope.select(expected).keySet(), scope.mayShare());
+        var draft = prepareMessage(sender, body, route);
         if (draft == null) return;
-        var message = draft.message();
-        publish(sender, message, scope, recipients -> {
-            display(message, draft.presentation(), recipients, ChatMentions.fromContent(message.content()), draft.source());
-            if (onAccepted != null && !recipients.players().isEmpty()) onAccepted.accept(sender);
-        });
+        resolve(sender, draft, scope, (message, resolved) ->
+                messages.publish(resolved, message, sender, recipients -> {
+                    display(message, draft.presentation(), recipients, ChatMentions.fromContent(message.content()),
+                            draft.source(), nativeDelivery, sender);
+                    if (onAccepted != null && !recipients.players().isEmpty()) onAccepted.accept(sender);
+                }, outcome -> sendPrivateWebResult(sender, message.target(), outcome)));
     }
 
-    private void publish(Player sender, ChatMessage message, GameChatService.Scope scope,
-            Consumer<GameChatService.Recipients> output) {
-        messages.publish(message, sender, scope, output, outcome -> sendPrivateWebResult(sender, message.target(), outcome));
+    private void resolve(Player sender, PreparedChat draft, GameChatService.Scope scope,
+            BiConsumer<ChatMessage, GameChatService.Resolved> ready) {
+        messages.resolve(draft.message(), sender, scope, resolved -> {
+            var message = resolved.message();
+            ready.accept(message.withContent(input.items(message.content(), draft.inventory())), resolved);
+        }, () -> replyToCurrentSession(sender, Message.CHAT_PROCESSING_FAILED, NamedTextColor.RED));
     }
 
     private void sendPrivateWebResult(Player sender, ChatSender target, Outcome outcome) {
         if (outcome == Outcome.SAVED)
             recordPrivatePartners(sender.getUniqueId(), target.minecraftId().orElseThrow());
         Message message = switch (outcome) {
-            case SAVED -> Message.CHAT_PRIVATE_WEB_SAVED;
+            case SAVED -> Message.CHAT_PRIVATE_WEB_FORWARDED;
             case NOT_SUBMITTED -> Message.CHAT_PRIVATE_WEB_NOT_SUBMITTED;
             case UNCONFIRMED -> Message.CHAT_PRIVATE_WEB_UNCONFIRMED;
         };
@@ -524,7 +452,7 @@ public final class GameChatController implements Listener {
             player.sendMessage(Component.text(languageService.t(player, Message.CHAT_PRIVATE_TARGET_OFFLINE), NamedTextColor.RED));
             return;
         }
-        submitCommand(player, action.message(), ChatChannelState.privateChannel(target.playerUuid(), target.name()), null);
+        submitCommand(player, action.message(), ChatChannelState.privateChannel(target.playerUuid()), null);
     }
 
     void cancelDelayedMessages(Player player) {
@@ -570,7 +498,7 @@ public final class GameChatController implements Listener {
         var recipients = messages.routedRecipients(delivery);
         if (recipients == null) return;
         var message = delivery.message();
-        display(message, sessions.presentation(message, Map.of()), recipients, delivery.mentions(), null);
+        display(message, gamePresentation.presentation(message, Map.of()), recipients, delivery.mentions(), null, null, null);
     }
 
     public void deliverWebPresence(ChatPresence notice, Optional<Set<UUID>> visibility) {
@@ -581,22 +509,44 @@ public final class GameChatController implements Listener {
     }
 
     private void display(ChatMessage message, Presentation presentation, GameChatService.Recipients recipients,
-            ChatMentions mentions, String original) {
+            ChatMentions mentions, String original, NativeChatDelivery nativeDelivery, Player sender) {
         var viewers = recipients.players().values();
         boolean consoleOutput = recipients.unrestricted() && message.channel() == ChatChannel.PUBLIC;
         if (viewers.isEmpty() && !consoleOutput) return;
-        rememberPrivateConversation(message, recipients);
+        boolean encryptedNotice = message.origin() == ChatOrigin.Player.WEB && message.channel() == ChatChannel.PRIVATE
+                && message.content().nodes().size() == 1 && message.content().nodes().getFirst() instanceof ChatNode.Placeholder label
+                && label.kind() == ChatPlaceholder.ENCRYPTED_PRIVATE;
+        if (!encryptedNotice) rememberPrivateConversation(message, recipients);
         String repeatText = original == null ? message.content().plainText() : original;
-        Key repeat = recipients.unrestricted() && message.origin() instanceof ChatOrigin.Player
-                && recordRepeat(message, repeatText) ? createRepeatIdentifier(message, repeatText) : null;
-        if (consoleOutput) {
-            var console = plugin.getServer().getConsoleSender();
-            console.sendMessage(formatter.message(message, presentation, Language.DEFAULT, repeat, original));
-        }
-        for (Player viewer : viewers) {
-            try { viewer.sendMessage(formatter.message(message, presentation, sessions.viewerLanguage(viewer), repeat, original)); }
-            catch (RuntimeException failed) {
-                plugin.getLogger().log(Level.WARNING, "Could not render chat " + message.id().value() + " for a game connection", failed);
+        Key repeat = !encryptedNotice && recipients.unrestricted() && message.origin() instanceof ChatOrigin.Player
+                && recordRepeat(message, repeatText)
+                ? repeatActionStore.register(repeatText, message.channel(), message.sender().minecraftId().orElseThrow(), message.targetId())
+                : null;
+        if (nativeDelivery != null) {
+            var notified = new ArrayList<Player>();
+            for (Audience viewer : nativeDelivery.viewers()) {
+                if (viewer instanceof Player player) {
+                    if (recipients.players().get(player.getUniqueId()) != player) continue;
+                } else if (message.channel() != ChatChannel.PUBLIC || !directory.canSee(null, sender.getUniqueId())) continue;
+                try {
+                    var language = gamePresentation.viewerLanguage(viewer);
+                    Component line = nativeDelivery.customRenderer()
+                            ? nativeDelivery.render(sender, formatter.content(message.content(), presentation, language), viewer)
+                            : formatter.message(message, presentation, language, repeat, original);
+                    if (nativeDelivery.send(sender, viewer, line) && viewer instanceof Player player) notified.add(player);
+                } catch (RuntimeException failed) {
+                    plugin.getLogger().log(Level.WARNING, "Could not render native chat " + message.id().value(), failed);
+                }
+            }
+            viewers = notified;
+        } else {
+            if (consoleOutput) plugin.getServer().getConsoleSender()
+                    .sendMessage(formatter.message(message, presentation, Language.DEFAULT, repeat, original));
+            for (Player viewer : viewers) {
+                try { viewer.sendMessage(formatter.message(message, presentation, gamePresentation.viewerLanguage(viewer), repeat, original)); }
+                catch (RuntimeException failed) {
+                    plugin.getLogger().log(Level.WARNING, "Could not render chat " + message.id().value(), failed);
+                }
             }
         }
         mentionNotifier.notifyRecipients(message.sender(), presentation.authorColor(), mentions, viewers);
@@ -617,12 +567,6 @@ public final class GameChatController implements Listener {
         };
     }
 
-    private Key createRepeatIdentifier(ChatMessage message, String source) {
-        ChatRepeatActionStore.PendingAction pending = prepareRepeat(message, source);
-        repeatActionStore.commit(pending);
-        return pending.identifier();
-    }
-
     Player requirePlayer(CommandSender sender) {
         if (sender instanceof Player player) {
             return player;
@@ -632,19 +576,7 @@ public final class GameChatController implements Listener {
     }
 
     private record ResolvedChannel(ChatAudience audience, ChatSender target) { }
-    private record PreparedChat(ChatMessage message, String source, Presentation presentation) { }
-    private record PendingChatTransaction(
-            PreparedChat draft,
-            Component renderedBody,
-            Map<Component, ChatNode> renderedNodes,
-            Set<Player> channelAudience,
-            NativeRepeat repeat,
-            boolean gameOnly
-    ) { }
-
-    private static final class NativeRepeat {
-        private final ChatRepeatActionStore.PendingAction action;
-        private volatile boolean visible;
-        private NativeRepeat(ChatRepeatActionStore.PendingAction action) { this.action = action; }
-    }
+    private record PreparedChat(ChatMessage message, String source, Presentation presentation, GameChatInput.Inventory inventory) { }
+    private record NativeRoute(Player sender, ChatChannelState state, Set<Player> channelAudience,
+                               Set<Player> viewers, boolean gameOnly) { }
 }

@@ -180,15 +180,6 @@ impl HistoryStore {
             .map_err(unwrap_error)
     }
 
-    pub(super) async fn paper_receipt(
-        &self,
-        id: String,
-        digest: [u8; 32],
-    ) -> Result<Option<String>, HistoryError> {
-        self.read(move |db, now| saved_paper(db, &id, &digest, now - RETENTION_MS))
-            .await
-    }
-
     pub(super) async fn web_receipt(
         &self,
         receipt: SendReceipt,
@@ -336,7 +327,9 @@ async fn open_reader(path: &Path) -> Result<AsyncConnection, HistoryError> {
     .await?;
     reader
         .call(|connection| {
-            connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+            connection.execute_batch(
+                "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;",
+            )?;
             Ok(())
         })
         .await
@@ -362,49 +355,36 @@ fn now_ms() -> Result<i64, HistoryError> {
 }
 
 const SCHEMA: &str = include_str!("schema.sql");
-const NATIVE_HEADER: (i32, i32) = (0x4d49_4b48, 6);
+fn create_schema(db: &Connection) -> Result<(), HistoryError> {
+    db.execute_batch(SCHEMA)?;
+    db.execute(
+        "INSERT INTO chat_metadata(name,value) VALUES ('database_id',?1)",
+        [Uuid::new_v4().to_string()],
+    )?;
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret)
+        .map_err(|_| HistoryError::Invalid("cursor entropy unavailable"))?;
+    let encoded = URL_SAFE_NO_PAD.encode(secret);
+    secret.fill(0);
+    db.execute(
+        "INSERT INTO chat_metadata(name,value) VALUES ('cursor_key',?1)",
+        [encoded],
+    )?;
+    Ok(())
+}
 
 fn initialize(connection: &mut Connection) -> Result<Cursors, HistoryError> {
     connection.busy_timeout(Duration::from_secs(3))?;
     connection.execute_batch(
-        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;",
+        "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;",
     )?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let header = (
-        transaction.pragma_query_value(None, "application_id", |row| row.get(0))?,
-        transaction.pragma_query_value(None, "user_version", |row| row.get(0))?,
-    );
-    match header {
-        NATIVE_HEADER => {}
-        (0, 0)
-            if !transaction
-                .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
-                .exists([])? =>
-        {
-            transaction.execute_batch(SCHEMA)?;
-            transaction.execute(
-                "INSERT INTO chat_metadata(name,value) VALUES ('database_id',?1)",
-                [Uuid::new_v4().to_string()],
-            )?;
-            let mut secret = [0; 32];
-            getrandom::fill(&mut secret)
-                .map_err(|_| HistoryError::Invalid("cursor entropy unavailable"))?;
-            let encoded = URL_SAFE_NO_PAD.encode(secret);
-            secret.fill(0);
-            transaction.execute(
-                "INSERT INTO chat_metadata(name,value) VALUES ('cursor_key',?1)",
-                [encoded],
-            )?;
-        }
-        _ => {
-            return Err(HistoryError::Invalid(
-                "unsupported history database; configure an empty database path",
-            ));
-        }
-    }
-    let cursors = cursors(&transaction)?;
-    transaction.commit()?;
-    Ok(cursors)
+    crate::database::open_current(
+        connection,
+        (0x4d49_4b48, 8),
+        create_schema,
+        HistoryError::Invalid("unsupported history database version or application ID"),
+    )?;
+    cursors(connection)
 }
 
 fn cursors(connection: &Connection) -> Result<Cursors, HistoryError> {
@@ -514,18 +494,10 @@ fn insert_entry(
         .ok_or(HistoryError::Invalid("invalid recording time"))?;
     let destination = destination(record)?;
     let channel = destination.channel().name();
-    let (first, second, conversation) = match destination {
-        Destination::Private { author, recipient } => {
-            let mut peers = [&author.id, &recipient.id];
-            peers.sort_unstable();
-            (
-                Some(peers[0]),
-                Some(peers[1]),
-                format!("private:{}:{}", peers[0], peers[1]),
-            )
-        }
-        _ => (None, None, channel.to_owned()),
-    };
+    if matches!(destination, Destination::Private { .. }) {
+        return Err(HistoryError::Invalid("private messages are live only"));
+    }
+    let conversation = channel;
     let previous: Option<String> = transaction
         .query_row(
             "SELECT order_key FROM chat_conversations WHERE conversation=?1",
@@ -534,8 +506,8 @@ fn insert_entry(
         )
         .optional()?;
     let order_key = next_order(previous.as_deref(), now)?;
-    let inserted = transaction.execute("INSERT INTO chat_messages(message_id,source_key,channel,private_first,private_second,restricted,recorded_at,record,order_key,submission_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(message_id) DO NOTHING",
-        params![entry.message_id, source_key, channel, first, second, entry.visibility.is_some(), now, record.encode_to_vec(), order_key, paper_key])?;
+    let inserted = transaction.execute("INSERT INTO chat_messages(message_id,source_key,channel,restricted,recorded_at,record,order_key,submission_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(message_id) DO NOTHING",
+        params![entry.message_id, source_key, channel, entry.visibility.is_some(), now, record.encode_to_vec(), order_key, paper_key])?;
     if inserted == 0 {
         return Err(HistoryError::Conflict);
     }
@@ -625,7 +597,7 @@ fn validate_receipt(receipt: &SendReceipt) -> Result<(), HistoryError> {
     Ok(())
 }
 
-fn next_order(previous: Option<&str>, now: i64) -> Result<String, HistoryError> {
+pub(super) fn next_order(previous: Option<&str>, now: i64) -> Result<String, HistoryError> {
     let mut millis =
         u64::try_from(now.max(0)).map_err(|_| HistoryError::Invalid("invalid ordering time"))?;
     let mut bytes = [0; 16];
@@ -702,6 +674,7 @@ mod tests {
         };
         Append {
             entry: ChatEvent {
+                game_sessions: None,
                 message_id: id.into(),
                 visibility: viewers.map(|ids| wire::ChatVisibility {
                     player_ids: ids.iter().map(|id| (*id).into()).collect(),
@@ -728,7 +701,6 @@ mod tests {
             viewer: viewer.into(),
             staff: false,
             channel,
-            target: None,
         }
     }
     fn save(connection: &mut Connection, entry: &Append, now: i64) -> Result<Saved, HistoryError> {
@@ -748,6 +720,31 @@ mod tests {
         initialize(&mut connection).unwrap();
         connection
     }
+    #[test]
+    fn startup_refuses_unsupported_headers_without_rewriting_them() {
+        for (application, version) in [
+            (0x4d49_4b48, 6),
+            (0x4d49_4b48, 7),
+            (0x4d49_4b48, 9),
+            (123, 8),
+            (0, 0),
+        ] {
+            let mut db = database();
+            db.pragma_update(None, "application_id", application)
+                .unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            assert!(initialize(&mut db).is_err());
+            let actual = |field| {
+                db.pragma_query_value(None, field, |row| row.get::<_, i32>(0))
+                    .unwrap()
+            };
+            assert_eq!(
+                (actual("application_id"), actual("user_version")),
+                (application, version)
+            );
+        }
+    }
+
     fn sync(
         connection: &Connection,
         audience: Audience,
@@ -818,32 +815,32 @@ mod tests {
     #[test]
     fn authorization_preserves_private_and_restricted_audiences() {
         let mut connection = database();
+        assert!(
+            save(
+                &mut connection,
+                &entry("ab", Channel::Private, &[ALICE, BOB], None),
+                1000
+            )
+            .is_err()
+        );
+        assert!(
+            sync(
+                &connection,
+                audience(ALICE, Channel::Private),
+                None,
+                None,
+                vec![],
+                1000
+            )
+            .is_err()
+        );
         for append in [
-            entry("ab", Channel::Private, &[ALICE, BOB], None),
-            entry("bo", Channel::Private, &[BOB, OTHER], None),
             entry("staff", Channel::Staff, &[], None),
             entry("restricted", Channel::Public, &[], Some(&[ALICE])),
             entry("nobody", Channel::Public, &[], Some(&[])),
         ] {
             save(&mut connection, &append, 1000).unwrap();
         }
-        let private = sync(
-            &connection,
-            audience(ALICE, Channel::Private),
-            None,
-            None,
-            vec![],
-            1000,
-        )
-        .unwrap();
-        assert_eq!(
-            vec!["ab"],
-            private
-                .rows
-                .iter()
-                .map(|r| r.message_id.as_str())
-                .collect::<Vec<_>>()
-        );
         let restricted = sync(
             &connection,
             audience(ALICE, Channel::Public),
@@ -909,10 +906,10 @@ mod tests {
     }
 
     #[test]
-    fn receipt_reconciliation_respects_owner_retention_staff_visibility_and_hidden_recipient() {
+    fn receipt_reconciliation_respects_owner_retention_staff_visibility() {
         let mut db = database();
         for (id, sender, channel, viewers, recorded) in [
-            ("private", ALICE, Channel::Private, None, 1000),
+            ("public", ALICE, Channel::Public, None, 1000),
             ("staff", ALICE, Channel::Staff, None, 1000),
             ("expired", ALICE, Channel::Public, None, 999),
             ("other", BOB, Channel::Public, None, 1000),
@@ -933,8 +930,8 @@ mod tests {
             "other",
             "unknown",
             "expired",
-            "private",
-            "private",
+            "public",
+            "public",
             "restricted",
             "staff",
         ]
@@ -944,11 +941,9 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&receipts).unwrap(),
             serde_json::json!([
-                {"requestId":"private","messageId":"private"}
+                {"requestId":"public","messageId":"public"}
             ])
         );
-        assert!(!receipts[0].visible_to(&[BOB.into()]));
-        assert!(receipts[0].visible_to(&[]));
         let staff = query::posted_receipts(&db, ALICE, true, &ids, at).unwrap();
         assert_eq!(staff.len(), 2);
         assert_eq!(

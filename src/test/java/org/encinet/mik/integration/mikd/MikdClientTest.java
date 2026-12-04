@@ -2,9 +2,9 @@ package org.encinet.mik.integration.mikd;
 
 import org.encinet.mik.protocol.AssistantCommand;
 import org.encinet.mik.protocol.ChatPublication;
-import org.encinet.mik.protocol.ChatPart;
+import org.encinet.mik.protocol.ChatResolution;
+import org.encinet.mik.protocol.ChatResolved;
 import org.encinet.mik.protocol.ChatResult;
-import org.encinet.mik.protocol.ChatTextRun;
 import org.encinet.mik.protocol.ChatGameRoster;
 import org.encinet.mik.protocol.ConnectionRole;
 import org.encinet.mik.protocol.Envelope;
@@ -76,27 +76,21 @@ class MikdClientTest {
     }
 
     @Test
-    void chatQueueBytesDoNotConsumePaperStateCapacity() {
-        var client = new MikdClient(directory.resolve("absent.sock"), "mikd", "test");
-        client.start();
-        try {
-            for (int index = 0; index < 4; index++) {
-                var publication = ChatPublication.newBuilder()
-                        .setPost(ChatPublication.Post.newBuilder().addParts(ChatPublication.Post.Part.newBuilder()
-                                .setResolved(ChatPart.newBuilder().setText(ChatTextRun.newBuilder().setText("x".repeat(240 * 1024)))))).build();
-                assertTrue(!client.publishChat(publication, () -> true).isDone());
-            }
-            var admitted = client.publish(state(1).build());
-            var replacement = state(2).setPublicRoster(GameRoster.newBuilder().addPlayers(PlayerSnapshot.newBuilder()
-                    .setName("x".repeat(80 * 1024)))).build();
-            var current = client.publish(replacement);
-            assertTrue(admitted.isCompletedExceptionally());
-            assertTrue(!current.isDone(), "chat backpressure must not consume the Paper state lane budget");
-            client.close();
-            assertTrue(current.isCompletedExceptionally(), "shutdown must complete the retained request");
-        } finally {
-            client.close();
+    void offlineChatIsNeverQueuedForAReplacementConnection() {
+        try (var client = new MikdClient(directory.resolve("absent.sock"), "mikd", "test")) {
+            client.start();
+            assertFalse(client.chatConnection().getAsBoolean());
+            var offline = client.publishChat(ChatPublication.getDefaultInstance(), () -> true);
+            assertTrue(offline.isCompletedExceptionally());
+            assertTrue(RequestPort.definitelyNotSubmitted(assertThrows(ExecutionException.class, offline::get)));
+            assertFalse(client.publish(state(1).build()).isDone());
         }
+    }
+
+    private static void awaitChat(MikdClient client) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!client.chatConnection().getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5);
+        assertTrue(client.chatConnection().getAsBoolean());
     }
 
     @Test
@@ -147,16 +141,57 @@ class MikdClientTest {
             listener.bind(UnixDomainSocketAddress.of(socket));
             Thread.ofVirtual().start(() -> {
                 try (var peer = accept(listener, ConnectionRole.CHAT_UPLINK)) {
-                    welcome(peer, List.of("chat-messages.v1"));
+                    welcome(peer, List.of("chat-messages.v3"));
                     observed.complete(MikdFrames.read(peer));
                     // Simulate a disconnect after the daemon consumed the request and before it returned its receipt.
                 } catch (IOException | RuntimeException failure) { observed.completeExceptionally(failure); }
             });
             client.start();
+            awaitChat(client);
             var publication = ChatPublication.newBuilder().setMessageId("expected").build();
             var failure = assertThrows(ExecutionException.class, () -> client.publishChat(publication, () -> true).get(5, TimeUnit.SECONDS));
             assertEquals(publication, observed.get(5, TimeUnit.SECONDS).getRequest().getChat().getPublish());
             assertFalse(RequestPort.definitelyNotSubmitted(failure));
+        }
+    }
+
+    @Test
+    void aResolvedDraftCannotPublishOnAReplacementUplink() throws Exception {
+        var socket = directory.resolve("reconnect.sock");
+        var received = new CompletableFuture<String>();
+        try (var listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+             var client = new MikdClient(socket, System.getProperty("user.name"), "test")) {
+            listener.bind(UnixDomainSocketAddress.of(socket));
+            Thread.ofVirtual().start(() -> {
+                try {
+                    try (var peer = accept(listener, ConnectionRole.CHAT_UPLINK)) {
+                        welcome(peer, List.of("chat-messages.v3"));
+                        reply(peer, MikdFrames.read(peer), Response.newBuilder().setChat(
+                                ChatResult.newBuilder().setResolved(ChatResolved.getDefaultInstance())));
+                        MikdFrames.read(peer); // Drop the second read-only request before returning a result.
+                    }
+                    try (var peer = accept(listener, ConnectionRole.CHAT_UPLINK)) {
+                        welcome(peer, List.of("chat-messages.v3"));
+                        var request = MikdFrames.read(peer);
+                        String id = request.getRequest().getChat().getPublish().getMessageId();
+                        reply(peer, request, Response.newBuilder().setChat(ChatResult.newBuilder().setPublishedId(id)));
+                        received.complete(id);
+                    }
+                } catch (IOException | RuntimeException error) { received.completeExceptionally(error); }
+            });
+            client.start();
+            awaitChat(client);
+            var original = client.chatConnection();
+            client.resolveChat(ChatResolution.getDefaultInstance(), original).get(5, TimeUnit.SECONDS);
+            assertThrows(ExecutionException.class, () -> client.resolveChat(ChatResolution.getDefaultInstance(), original)
+                    .get(5, TimeUnit.SECONDS));
+            awaitChat(client);
+            assertFalse(original.getAsBoolean());
+            var post = ChatPublication.newBuilder().setMessageId("old");
+            var lost = client.publishChat(post.build(), original);
+            assertTrue(RequestPort.definitelyNotSubmitted(assertThrows(ExecutionException.class, () -> lost.get(5, TimeUnit.SECONDS))));
+            client.publishChat(post.setMessageId("new").build(), client.chatConnection()).get(5, TimeUnit.SECONDS);
+            assertEquals("new", received.get(5, TimeUnit.SECONDS));
         }
     }
 
@@ -171,7 +206,7 @@ class MikdClientTest {
             listener.bind(UnixDomainSocketAddress.of(socket));
             Thread.ofVirtual().start(() -> {
                 try (var peer = accept(listener, publishing ? ConnectionRole.CHAT_UPLINK : ConnectionRole.CHAT_DOWNLINK)) {
-                    welcome(peer, List.of("chat-messages.v1"));
+                    welcome(peer, List.of("chat-messages.v3"));
                     var request = MikdFrames.read(peer);
                     // An OK envelope is not proof of persistence or an empty poll.
                     var chat = ChatResult.newBuilder().setPublishedId("unrelated");
@@ -180,6 +215,7 @@ class MikdClientTest {
                 } catch (IOException | RuntimeException failure) { disconnected.completeExceptionally(failure); }
             });
             client.start();
+            if (publishing) awaitChat(client);
             CompletableFuture<?> result = publishing ? client.publishChat(publication, () -> true) : client.pollChat();
             var failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
             assertInstanceOf(IOException.class, failure.getCause());

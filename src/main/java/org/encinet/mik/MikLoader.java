@@ -24,7 +24,7 @@ public class MikLoader implements PluginLoader {
         ).build());
         resolver.addDependency(new Dependency(new DefaultArtifact("com.google.code.gson:gson:2.14.0"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("com.github.luben:zstd-jni:1.5.7-10"), null));
-        resolver.addDependency(new Dependency(new DefaultArtifact("com.google.protobuf:protobuf-javalite:4.36.1"), null));
+        resolver.addDependency(new Dependency(new DefaultArtifact("com.google.protobuf:protobuf-javalite:4.36.2"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("net.quickwrite:fluent-builder:1.0.0"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("org.xerial:sqlite-jdbc:3.53.2.1"), null));
         resolver.addDependency(new Dependency(new DefaultArtifact("org.bouncycastle:bcprov-jdk18on:1.86"), null));

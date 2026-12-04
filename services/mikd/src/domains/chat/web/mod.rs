@@ -1,3 +1,4 @@
+mod admission;
 mod application;
 mod live;
 mod record;

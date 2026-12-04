@@ -79,8 +79,11 @@ pub(super) fn project(
     }
     let mut value = json!({
         "id": row.message_id, "order": row.order_key,
-        "createdAt": record.created_at_ms, "expiresAt": row.expires_at,
+        "createdAt": record.created_at_ms,
     });
+    if row.expires_at > 0 {
+        value["expiresAt"] = json!(row.expires_at);
+    }
     if page_channel.is_none() {
         value["channel"] = json!(channel.name());
     }

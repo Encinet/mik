@@ -1,9 +1,11 @@
 use super::{
     HistoryError, links, mentions,
-    model::{MAX_BODY_PARTS, link_reference, person_mention, player_principal},
+    model::{MAX_BODY_PARTS, link_reference, player_principal, valid_run},
 };
 use mik_protocol::wire::{
-    ChatBody, ChatPart, ChatPlayer, ChatTextRun, ChatTextStyle, chat_part::Content,
+    ChatBody, ChatPart, ChatReference, ChatTextGroup, ChatTextRun, ChatTextStyle,
+    chat_part::Content,
+    chat_reference::{Audience, Target},
 };
 use std::ops::Range;
 
@@ -11,10 +13,6 @@ use std::ops::Range;
 pub(crate) enum BodyInput {
     Text(ChatTextRun),
     Resolved(ChatPart),
-    OfflineMention {
-        name: String,
-        runs: Vec<ChatTextRun>,
-    },
 }
 
 pub(super) fn assemble(
@@ -22,6 +20,7 @@ pub(super) fn assemble(
     lookup: Option<mentions::Lookup<'_>>,
 ) -> Result<ChatBody, HistoryError> {
     let mut builder = BodyBuilder {
+        broadcast: false,
         parts: Vec::new(),
         remaining: mentions::RESOLUTION_LIMIT,
         lookup,
@@ -40,7 +39,6 @@ pub(super) fn assemble(
         spans.clear();
         match part {
             BodyInput::Resolved(part) => builder.parts.push(part),
-            BodyInput::OfflineMention { name, runs } => builder.offline_mention(&name, runs),
             BodyInput::Text(_) => {}
         }
         builder.check_size()?;
@@ -52,9 +50,47 @@ pub(super) fn assemble(
     })
 }
 
+/// Resolve every editable group with one audience and one per-message mention budget.
+pub(super) fn resolve_groups(
+    groups: Vec<ChatTextGroup>,
+    lookup: Option<mentions::Lookup<'_>>,
+    broadcast: bool,
+) -> Result<Vec<ChatBody>, HistoryError> {
+    let mut builder = BodyBuilder {
+        parts: Vec::new(),
+        remaining: mentions::RESOLUTION_LIMIT,
+        lookup,
+        broadcast,
+    };
+    let mut result = Vec::with_capacity(groups.len());
+    let mut size = 0;
+    for group in groups {
+        if !(1..=MAX_BODY_PARTS).contains(&group.runs.len()) || !group.runs.iter().all(valid_run) {
+            return Err(HistoryError::Invalid("invalid styled text group"));
+        }
+        let mut text = String::new();
+        let mut spans = Vec::with_capacity(group.runs.len());
+        for run in group.runs {
+            let start = text.len();
+            text.push_str(&run.text);
+            spans.push((start..text.len(), run.style));
+        }
+        builder.parse_text(&text, &spans);
+        size += builder.parts.len();
+        if size > MAX_BODY_PARTS {
+            return Err(HistoryError::Invalid("invalid chat body size"));
+        }
+        result.push(ChatBody {
+            parts: std::mem::take(&mut builder.parts),
+        });
+    }
+    Ok(result)
+}
+
 type StyledRange = (Range<usize>, Option<ChatTextStyle>);
 
 struct BodyBuilder<'a> {
+    broadcast: bool,
     parts: Vec<ChatPart>,
     remaining: usize,
     lookup: Option<mentions::Lookup<'a>>,
@@ -78,26 +114,6 @@ impl BodyBuilder<'_> {
         self.parts.extend(runs.into_iter().map(|run| ChatPart {
             content: Some(Content::Text(run)),
         }));
-    }
-
-    fn player(
-        &mut self,
-        find: impl FnOnce(&mut mentions::Lookup<'_>) -> Option<ChatPlayer>,
-    ) -> Option<ChatPlayer> {
-        if self.remaining == 0 {
-            return None;
-        }
-        let player = find(self.lookup.as_mut()?)?;
-        self.remaining -= 1;
-        Some(player)
-    }
-
-    fn offline_mention(&mut self, name: &str, runs: Vec<ChatTextRun>) {
-        if let Some(player) = self.player(|lookup| lookup.resolve_offline(name)) {
-            self.push(person_mention(player_principal(player), runs));
-        } else {
-            self.plain(runs);
-        }
     }
 
     fn parse_text(&mut self, text: &str, spans: &[StyledRange]) {
@@ -127,19 +143,35 @@ impl BodyBuilder<'_> {
 
     fn unlinked(&mut self, text: &str, spans: &[StyledRange], range: Range<usize>) {
         let mut cursor = range.start;
-        for (span, name) in mentions::candidates(text, range.clone()) {
-            if links::inside_url(text, span.start) {
+        for start in mentions::starts(text, range.clone()) {
+            if start < cursor || links::inside_url(text, start) {
                 continue;
             }
-            let Some(player) = self.player(|lookup| lookup.resolve(name)) else {
+            let after = start + 1;
+            let broadcast = self.broadcast
+                && text[after..range.end].get(..3).is_some_and(|name| {
+                    name.eq_ignore_ascii_case("all") && mentions::boundary(&text[after + 3..])
+                });
+            let (end, target) = if broadcast {
+                (after + 3, Target::Audience(Audience {}))
+            } else if self.remaining > 0
+                && let Some((end, player)) = self
+                    .lookup
+                    .as_mut()
+                    .and_then(|lookup| lookup.resolve(text, after..range.end))
+            {
+                self.remaining -= 1;
+                (end, Target::Person(player_principal(player)))
+            } else {
                 continue;
             };
-            self.plain(styled_runs(text, spans, cursor..span.start));
-            cursor = span.end;
-            self.push(person_mention(
-                player_principal(player),
-                styled_runs(text, spans, span).collect(),
-            ));
+            let content = Content::Reference(ChatReference {
+                runs: styled_runs(text, spans, start..end).collect(),
+                target: Some(target),
+            });
+            self.plain(styled_runs(text, spans, cursor..start));
+            cursor = end;
+            self.push(content);
         }
         self.plain(styled_runs(text, spans, cursor..range.end));
     }

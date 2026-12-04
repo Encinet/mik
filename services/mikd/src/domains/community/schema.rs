@@ -17,35 +17,15 @@ fn create_schema(connection: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn initialize_or_validate(connection: &Connection) -> Result<(), Error> {
-    let (application, version) = header(connection)?;
-    if application == 0
-        && version == 0
-        && !connection
-            .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
-            .exists([])?
-    {
-        return create_schema(connection);
-    }
-    validate_version(connection)?;
+pub(super) fn initialize_or_validate(connection: &mut Connection) -> Result<(), Error> {
+    crate::database::open_current(
+        connection,
+        (APPLICATION_ID, SCHEMA_VERSION),
+        create_schema,
+        Error::Invalid("unsupported community database version or application ID"),
+    )?;
     validate_layout(connection)?;
     validate(connection)
-}
-
-fn header(connection: &Connection) -> Result<(i32, i32), Error> {
-    Ok((
-        connection.pragma_query_value(None, "application_id", |row| row.get(0))?,
-        connection.pragma_query_value(None, "user_version", |row| row.get(0))?,
-    ))
-}
-
-pub(super) fn validate_version(connection: &Connection) -> Result<(), Error> {
-    if header(connection)? != (APPLICATION_ID, SCHEMA_VERSION) {
-        return Err(Error::Invalid(
-            "unsupported community database; configure an empty database path",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn set_account_name(connection: &Connection, id: Uuid, name: &str) -> Result<(), Error> {

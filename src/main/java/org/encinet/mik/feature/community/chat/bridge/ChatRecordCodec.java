@@ -14,6 +14,10 @@ import org.encinet.mik.feature.community.chat.model.ChatStyle;
 import org.encinet.mik.feature.community.chat.model.ChatPresence;
 import org.encinet.mik.feature.community.chat.model.ExternalIdentity;
 import org.encinet.mik.feature.community.chat.model.ExternalIdentityKey;
+import org.encinet.mik.protocol.ChatBody;
+import org.encinet.mik.protocol.ChatResolution;
+import org.encinet.mik.protocol.ChatResolved;
+import org.encinet.mik.protocol.ChatTextGroup;
 import org.encinet.mik.protocol.ChatDescription;
 import org.encinet.mik.protocol.ChatDestination;
 import org.encinet.mik.protocol.ChatEvent;
@@ -32,6 +36,7 @@ import org.encinet.mik.protocol.PaperChatDelivery;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -57,8 +62,44 @@ public final class ChatRecordCodec {
                         .setRequireRemoteRecipient(requireRemoteRecipient));
             }
         }
-        for (var node : message.content().nodes()) post.addParts(inputPart(node));
+        var body = ChatBody.newBuilder();
+        for (var node : message.content().nodes()) body.addParts(encodePart(node));
+        post.setBody(body);
         return publication(message.id().value(), message.createdAt(), viewers).setPost(post).build();
+    }
+
+    static ChatResolution resolution(ChatMessage message, Optional<Set<UUID>> visibility, boolean broadcast) {
+        var author = message.sender();
+        var request = ChatResolution.newBuilder().setAuthor(player(author.minecraftId().orElseThrow(), author.minecraftName()))
+                .setAllowBroadcast(broadcast);
+        var destination = ChatDestination.newBuilder();
+        switch (message.channel()) {
+            case PUBLIC -> destination.setRoom(ChatDestination.Room.PUBLIC);
+            case STAFF -> destination.setRoom(ChatDestination.Room.STAFF);
+            case PRIVATE -> destination.setRecipient(player(message.targetId(), message.target().minecraftName()));
+        }
+        request.setDestination(destination);
+        visibility.ifPresent(ids -> request.setVisibilityLimit(ChatVisibility.newBuilder()
+                .addAllPlayerIds(ids.stream().map(UUID::toString).sorted().toList())));
+        message.content().visitTextGroups(runs -> request.addGroups(ChatTextGroup.newBuilder().addAllRuns(encodeRuns(runs))), _ -> {});
+        return request.build();
+    }
+
+    static ChatContent resolved(ChatContent input, ChatResolved result) {
+        List<ChatNode> nodes = new ArrayList<>();
+        var groups = result.getGroupsList().iterator();
+        input.visitTextGroups(_ -> {
+            if (!groups.hasNext()) throw new IllegalArgumentException("Missing resolved text group");
+            for (var part : groups.next().getPartsList()) {
+                switch (part.getContentCase()) {
+                    case TEXT -> nodes.add(decodeRun(part.getText()));
+                    case REFERENCE -> decodeReference(part.getReference(), nodes, true);
+                    default -> throw new IllegalArgumentException("Invalid resolved chat text");
+                }
+            }
+        }, nodes::add);
+        if (groups.hasNext()) throw new IllegalArgumentException("Unexpected resolved text group");
+        return new ChatContent(nodes);
     }
 
     public static ChatPublication publication(ChatPresence notice, Optional<Set<UUID>> viewers) {
@@ -112,7 +153,7 @@ public final class ChatRecordCodec {
         for (var part : user.getBody().getPartsList()) {
             switch (part.getContentCase()) {
                 case TEXT -> nodes.add(decodeRun(part.getText()));
-                case REFERENCE -> decodeReference(part.getReference(), nodes);
+                case REFERENCE -> decodeReference(part.getReference(), nodes, false);
                 case DESCRIPTION -> {
                     var description = part.getDescription();
                     var style = decodeStyle(description.getStyle());
@@ -136,7 +177,19 @@ public final class ChatRecordCodec {
                 Instant.ofEpochMilli(record.getCreatedAtMs()), content);
         var mentionedPlayers = delivery.getMentionPlayerIdsList().stream().map(UUID::fromString)
                 .collect(Collectors.toUnmodifiableSet());
-        return new ChatDelivery(message, visibility(entry), new ChatMentions(mentionedPlayers, false));
+        var sessions = new HashMap<UUID, String>();
+        if (entry.hasGameSessions()) {
+            var ids = entry.getGameSessions();
+            if (channel != ChatChannel.PRIVATE || sender == null || target == null || ids.getSender().isEmpty() && ids.getTarget().isEmpty())
+                throw new IllegalArgumentException("Invalid game session binding");
+            if (!ids.getSender().isEmpty()) sessions.put(sender, ids.getSender());
+            if (!ids.getTarget().isEmpty()) sessions.put(target.minecraftId().orElseThrow(), ids.getTarget());
+        } else if (origin == ChatOrigin.Player.WEB && channel == ChatChannel.PRIVATE
+                && !(nodes.size() == 1 && nodes.getFirst() instanceof ChatNode.Placeholder notice
+                && notice.kind() == ChatPlaceholder.ENCRYPTED_PRIVATE)) {
+            throw new IllegalArgumentException("Missing game session binding");
+        }
+        return new ChatDelivery(message, visibility(entry), new ChatMentions(mentionedPlayers, false), sessions);
     }
 
     static Optional<Set<UUID>> visibility(ChatEvent event) {
@@ -182,14 +235,9 @@ public final class ChatRecordCodec {
                 identity.getScope(), identity.getSubject()), identity.getDisplayName(), identity.getScopeDisplayName());
     }
 
-    private static ChatPublication.Post.Part.Builder inputPart(ChatNode node) {
-        var input = ChatPublication.Post.Part.newBuilder();
+    private static ChatPart.Builder encodePart(ChatNode node) {
         var part = ChatPart.newBuilder();
         switch (node) {
-            case ChatNode.PendingMention mention -> {
-                return input.setPlayerMention(ChatPublication.Post.Part.PlayerMention.newBuilder()
-                        .setPlayerName(mention.playerName()).addAllRuns(encodeRuns(mention.runs())));
-            }
             case ChatNode.Text text -> part.setText(encodeRun(text));
             case ChatNode.Reference reference -> part.setReference(encodeReference(reference));
             case ChatNode.Item item -> part.setDescription(ChatDescription.newBuilder().setName(item.fallback())
@@ -197,15 +245,15 @@ public final class ChatRecordCodec {
             case ChatNode.Placeholder description -> part.setDescription(ChatDescription.newBuilder()
                     .setKind(ChatDescription.Kind.valueOf(description.kind().name())).setStyle(style(description.style())));
         }
-        return input.setResolved(part);
+        return part;
     }
 
-    private static void decodeReference(ChatReference reference, List<ChatNode> nodes) {
+    private static void decodeReference(ChatReference reference, List<ChatNode> nodes, boolean gameResolution) {
         var runs = decodeRuns(reference.getRunsList());
         switch (reference.getTargetCase()) {
             case LINK -> {
                 var link = reference.getLink();
-                nodes.add(new ChatNode.Reference(runs, new ChatNode.Reference.Link(URI.create(link.getUri()), link.getAutomatic())));
+                nodes.add(new ChatNode.Reference(runs, new ChatNode.Reference.Link(URI.create(link.getUri()), link.getAutomatic(), link.getResource())));
             }
             case PERSON -> {
                 var person = reference.getPerson();
@@ -219,7 +267,10 @@ public final class ChatRecordCodec {
                     case PRINCIPAL_NOT_SET -> throw new IllegalArgumentException("Missing mentioned identity");
                 }
             }
-            case AUDIENCE -> nodes.addAll(runs);
+            case AUDIENCE -> {
+                if (gameResolution) nodes.add(new ChatNode.Reference(runs, ChatNode.Reference.Audience.INSTANCE));
+                else nodes.addAll(runs);
+            }
             case TARGET_NOT_SET -> throw new IllegalArgumentException("Missing reference target");
         }
     }
@@ -228,7 +279,7 @@ public final class ChatRecordCodec {
         var encoded = ChatReference.newBuilder().addAllRuns(encodeRuns(reference.runs()));
         return switch (reference.target()) {
             case ChatNode.Reference.Link link -> encoded.setLink(ChatReference.Link.newBuilder()
-                    .setUri(link.uri().toASCIIString()).setAutomatic(link.automatic()));
+                    .setUri(link.uri().toASCIIString()).setAutomatic(link.automatic()).setResource(link.resource()));
             case ChatNode.Reference.Person person -> encoded.setPerson(ChatIdentity.newBuilder()
                     .setPlayer(player(person.playerId(), person.playerName())));
             case ChatNode.Reference.Audience _ -> encoded.setAudience(ChatReference.Audience.getDefaultInstance());

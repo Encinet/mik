@@ -3,6 +3,7 @@ package mik.v1;
 option java_package = "org.encinet.mik.protocol";
 option java_multiple_files = true;
 import "mik/access.proto";
+import "mik/chat_message.proto";
 import "mik/assistant_tool.proto";
 import "mik/identity.proto";
 
@@ -28,6 +29,7 @@ message ChatGamePeer {
   // roster's player order, least significant bit first; omitted bits are zero.
   optional bytes visible_to = 3;
   bool eligible = 4;
+  string chat_session = 5;
 }
 message ChatWebRoster {
   uint64 revision = 1;
@@ -51,6 +53,25 @@ message PlayerSnapshot {
   bool afk = 5;
 }
 
+message GamePrivateScope {
+  string connection_id = 1;
+  string request_id = 2;
+  string sender_uuid = 3;
+  string target_uuid = 4;
+  ChatGameSessions sessions = 5;
+}
+message GamePrivateQuery {
+  GamePrivateScope scope = 1;
+  // Empty requests a one-time key. Otherwise IV || AES-256-GCM ciphertext and tag.
+  bytes sealed = 2;
+}
+message GamePrivateResult {
+  oneof result {
+    bytes key = 1;
+    string text = 2;
+  }
+}
+
 message GameQueryExchange { GameQueryReply reply = 1; }
 message GameQueryWork { GameQueryJob job = 1; }
 
@@ -65,6 +86,7 @@ message GameQueryJob {
     AccountQuery account = 5;
     GameProfileQuery game_profile = 6;
     AssistantToolCall assistant_tool = 8;
+    GamePrivateQuery game_private = 9;
   }
 }
 
@@ -80,6 +102,7 @@ message GameQueryReply {
     GameQueryEmpty not_found = 8;
     GameQueryEmpty failed = 9;
     AssistantToolResult assistant_tool = 10;
+    GamePrivateResult game_private = 11;
   }
 }
 

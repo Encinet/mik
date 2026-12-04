@@ -49,8 +49,8 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.google.protobuf:protobuf-javalite:4.36.1")
-    testImplementation("com.google.protobuf:protobuf-javalite:4.36.1")
+    compileOnly("com.google.protobuf:protobuf-javalite:4.36.2")
+    testImplementation("com.google.protobuf:protobuf-javalite:4.36.2")
     compileOnly("org.bouncycastle:bcprov-jdk18on:1.86")
     testImplementation("org.bouncycastle:bcprov-jdk18on:1.86")
     paperweight.paperDevBundle("26.3.build.206-stable")
@@ -173,7 +173,6 @@ apply from: 'gradle/java-quality.gradle'
 apply from: 'gradle/mikd-protocol.gradle'
 
 processResources {
-    from('shared/chat/link-rules.json') { into 'chat' }
     includeEmptyDirs = false
     def props = [version: version]
     inputs.properties props
@@ -181,10 +180,6 @@ processResources {
     filesMatching('paper-plugin.yml') {
         expand props
     }
-}
-
-tasks.named('test') {
-    inputs.file('shared/chat/link-cases.json')
 }
 
 // Explicit integration check against the paired web client, separate from the default JVM build.

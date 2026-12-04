@@ -77,7 +77,7 @@ final class EntryPoints {
                 players.security()::gameAccountFacts,
                 (id, name) -> banModule.manager().active(id, name).isEmpty(),
                 new GameProfileFacts(afkModule),
-                ai::executeTool);
+                ai::executeTool, chatModule.directory());
         lifecycle.own("game-queries", new GameQueryWorker("mik-game-queries", requests::gameQuery, gameQueries::execute));
         lifecycle.own("account-queries", new GameQueryWorker("mik-account-queries", requests::accountQuery, gameQueries::execute));
         players.security().onCredentialsChanged(id -> {

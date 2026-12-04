@@ -104,12 +104,11 @@ mod tests {
         }
     }
 
-    fn authorized<'a>(web: &'a WebChat, player: &ChatPlayer) -> Registration<'a> {
-        let connection = web.register(Ipv4Addr::LOCALHOST.into()).unwrap();
-        let mut login = grant(&connection, now());
+    fn authorized<'a>(web: &'a WebChat, player: &ChatPlayer, login_ref: &str) -> Registration<'a> {
+        let connection = web.register(Ipv4Addr::LOCALHOST.into(), login_ref).unwrap();
+        let mut login = grant(&connection, login_ref, now());
         login.player_uuid.clone_from(&player.id);
         login.player_name.clone_from(&player.name);
-        login.session_ref.clone_from(&connection.id);
         assert!(matches!(
             web.authorize(login, &AccountPolicy::default(), false, now())
                 .0,
@@ -150,8 +149,8 @@ mod tests {
         tokio::task::yield_now().await;
         web.chat.project_game(Some(Vec::new()));
         let player = player("Player");
-        let first = authorized(&web, &player);
-        let second = authorized(&web, &player);
+        let first = authorized(&web, &player, "session-one");
+        let second = authorized(&web, &player, "session-one");
         web.confirm(&first.id);
         web.confirm(&second.id);
         assert_eq!(web.web_roster().players[0].connections, 2);
@@ -164,14 +163,14 @@ mod tests {
         let before_deadline = RECONNECT_GRACE.checked_sub(tick).unwrap();
         tokio::time::advance(before_deadline).await;
         web.chat.project_game(None);
-        let replacement = authorized(&web, &player);
+        let replacement = authorized(&web, &player, "session-one");
         web.confirm(&replacement.id);
         assert_eq!(web.web_roster().players[0].connections, 1);
         tokio::time::advance(tick).await;
-        web.revoke(vec![replacement.id.clone()]);
+        web.revoke(vec!["session-one".into()]);
         assert!(web.web_roster().players.is_empty());
         drop(replacement);
-        let unconfirmed = authorized(&web, &player);
+        let unconfirmed = authorized(&web, &player, "new-login");
         tokio::time::advance(before_deadline).await;
         web.chat.project_game(None);
         tokio::time::advance(tick).await;
@@ -204,13 +203,13 @@ mod tests {
                 .collect()
         };
         web.chat.project_game(Some(view(0b1010)));
-        let first = authorized(&web, &players[0]);
+        let first = authorized(&web, &players[0], "login");
         web.confirm(&first.id);
         drop(first);
         // Leave the timer unpolled. The new confirmation itself must settle the elapsed deadline.
         tokio::time::advance(RECONNECT_GRACE).await;
         web.chat.project_game(Some(view(0b1100)));
-        let next = authorized(&web, &players[0]);
+        let next = authorized(&web, &players[0], "login");
         web.confirm(&next.id);
         drop(next);
         web.chat.close().await.unwrap();

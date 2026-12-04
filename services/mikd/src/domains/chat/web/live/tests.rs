@@ -49,6 +49,7 @@ fn event(destination: ChatDestination, visibility: Option<ChatVisibility>) -> Li
             fingerprint: String::new(),
         }),
         entry: ChatEvent {
+            game_sessions: None,
             message_id: "one".into(),
             visibility,
             record: Some(ChatRecord {
@@ -151,7 +152,7 @@ async fn warm_records_still_require_the_event_audience_channel_and_visibility() 
 }
 
 #[tokio::test]
-async fn a_slow_private_channel_preserves_other_channels_and_coalesces_all_missed_rows() {
+async fn a_slow_private_channel_preserves_other_channels_and_drops_only_its_oldest_rows() {
     use crate::domains::chat::service::LIVE_ITEMS;
     use futures_util::FutureExt;
 
@@ -169,22 +170,15 @@ async fn a_slow_private_channel_preserves_other_channels_and_coalesces_all_misse
         inbox.push(Channel::Private, &Arc::new(event));
     }
 
-    let Item::Gaps(gaps) = inbox.recv().await.unwrap() else {
-        panic!("expected private gap")
+    let Item::Event(first) = inbox.recv().await.unwrap() else {
+        panic!("expected public event");
     };
-    assert_eq!(gaps.len(), 1);
-    assert_eq!(gaps[0].0, "private");
-    assert_eq!(gaps[0].1.cursor(), last);
-    // Another private overflow while the client was handling the first notice must yield
-    // to the already-buffered public message.
-    let next = Arc::new(event(private, None));
-    for _ in 0..=LIVE_ITEMS {
-        inbox.push(Channel::Private, &next);
+    assert!(Arc::ptr_eq(&first, &public));
+    for cursor in 4..=last {
+        let Item::Event(next) = inbox.recv().await.unwrap() else {
+            panic!("private history is unavailable");
+        };
+        assert_eq!(next.cursor(), cursor);
     }
-    let Item::Event(event) = inbox.recv().await.unwrap() else {
-        panic!("expected intact public event")
-    };
-    assert!(Arc::ptr_eq(&event, &public));
-    assert!(matches!(inbox.recv().await.unwrap(), Item::Gaps(_)));
     assert!(inbox.recv().now_or_never().is_none());
 }

@@ -126,8 +126,8 @@ async fn late_grant_receipt_does_not_complete_revocation_or_restore_authority() 
 
 #[test]
 fn deferred_work_does_not_hide_its_revocation_or_consume_other_players_slots() {
-    let db = Connection::open_in_memory().unwrap();
-    crate::domains::community::schema::initialize_or_validate(&db).unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    crate::domains::community::schema::initialize_or_validate(&mut db).unwrap();
     for n in 1..=34 {
         let player = format!("00000000-0000-4000-8000-{n:012}");
         db.execute(

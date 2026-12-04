@@ -94,7 +94,7 @@ pub(super) struct GameView {
 
 pub(super) struct Peer<'snapshot> {
     pub(super) player: &'snapshot ChatPlayer,
-    pub(super) game: bool,
+    pub(super) game_session: Option<&'snapshot str>,
     pub(super) staff: bool,
     pub(super) connections: u32,
 }
@@ -185,8 +185,24 @@ impl GameView {
         hidden
     }
 
-    fn peer(&self, id: &str) -> Option<&ChatGamePeer> {
+    pub(super) fn peer(&self, id: &str) -> Option<&ChatGamePeer> {
         self.positions.get(id).map(|index| &self.peers[*index])
+    }
+
+    pub(super) fn matches_sessions(
+        &self,
+        sender: &str,
+        target: &str,
+        sessions: &mik_protocol::wire::ChatGameSessions,
+    ) -> bool {
+        let login = |id| {
+            self.peer(id)
+                .filter(|p| p.eligible)
+                .map_or("", |p| p.chat_session.as_str())
+        };
+        (!sessions.sender.is_empty() || !sessions.target.is_empty())
+            && login(sender) == sessions.sender
+            && login(target) == sessions.target
     }
 
     pub(super) fn player<'snapshot>(
@@ -238,7 +254,7 @@ impl GameView {
                 player.id.as_str(),
                 Peer {
                     player,
-                    game: true,
+                    game_session: Some(&peer.chat_session),
                     staff: peer.staff,
                     connections: 0,
                 },
@@ -254,7 +270,7 @@ impl GameView {
             }
             let peer = peers.entry(player.id.as_str()).or_insert(Peer {
                 player,
-                game: false,
+                game_session: None,
                 staff: false,
                 connections: 0,
             });

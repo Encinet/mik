@@ -1,15 +1,16 @@
-use super::{ChatService, empty_web_roster, require_readable_recipient};
+use super::{ChatService, require_readable_recipient};
 use crate::domains::chat::{
-    BodyInput, HistoryError,
+    HistoryError, body,
     history::{Admission, Append},
     mentions,
     model::{
         Destination, MAX_BODY_PARTS, destination, external_account, mentioned_person,
-        normalize_visibility, player_principal, room, valid_runs, validate_event,
+        normalize_visibility, player_principal, room, validate_player,
     },
 };
 use mik_protocol::wire::{
-    ChatDestination, ChatEvent, ChatPublication, ChatRecord, ChatUserRecord, PaperChatDelivery,
+    ChatDestination, ChatEvent, ChatPublication, ChatRecord, ChatResolution, ChatResolved,
+    ChatUserRecord, PaperChatDelivery,
     chat_destination::Target,
     chat_publication::{Subject, post},
     chat_record::Kind,
@@ -44,46 +45,75 @@ impl ChatService {
         }
     }
 
+    /// Read-only: no history, relay, receipt, or notification is produced by a preview.
+    pub(crate) fn resolve_paper(
+        &self,
+        mut request: ChatResolution,
+    ) -> Result<ChatResolved, HistoryError> {
+        let author = request
+            .author
+            .ok_or(HistoryError::Invalid("missing chat author"))?;
+        validate_player(&author)?;
+        normalize_visibility(request.visibility_limit.as_mut())?;
+        if request.groups.len() > MAX_BODY_PARTS {
+            return Err(HistoryError::Invalid("invalid chat body size"));
+        }
+        let record = ChatRecord {
+            platform: "game".into(),
+            kind: Some(Kind::User(ChatUserRecord {
+                author: Some(player_principal(author)),
+                destination: request.destination,
+                body: None,
+            })),
+            ..Default::default()
+        };
+        if let Destination::Private { recipient, .. } = destination(&record)? {
+            validate_player(recipient)?;
+        }
+        let mut entry = ChatEvent {
+            record: Some(record),
+            visibility: request.visibility_limit,
+            ..Default::default()
+        };
+        let game = self.game();
+        if let Some(game) = &game {
+            game.restrict(&mut entry);
+        }
+        let roster = self.web_roster();
+        let lookup =
+            mentions::Lookup::new(&entry, game.as_deref(), &roster.players, self.bindings());
+        Ok(ChatResolved {
+            groups: body::resolve_groups(request.groups, lookup, request.allow_broadcast)?,
+        })
+    }
+
     pub(crate) async fn publish_paper(
         &self,
         mut publication: ChatPublication,
     ) -> Result<String, HistoryError> {
         normalize_visibility(publication.visibility_limit.as_mut())?;
         // The fingerprint covers the submission, not the current roster or bindings.
-        let digest = Sha256::digest(publication.encode_to_vec()).into();
+        let digest: [u8; 32] = Sha256::digest(publication.encode_to_vec()).into();
         let PaperSubmission {
             mut entry,
             requires_remote,
-            parts,
         } = paper_submission(publication)?;
-        // A direct post does not resolve offline candidates. Its current audience is evaluated
-        // after the receipt lookup, and only for a genuinely new write.
-        let game = if requires_remote { None } else { self.game() };
-        if let Some(parts) = parts {
-            let roster = if game.is_some()
-                && parts
-                    .iter()
-                    .any(|part| matches!(part, BodyInput::OfflineMention { .. }))
-            {
-                self.web_roster()
-            } else {
-                empty_web_roster()
-            };
-            self.prepare_post(&mut entry, parts, game.as_deref(), &roster.players)?;
-        } else if let Some(game) = &game {
+        if !requires_remote && let Some(game) = self.game() {
             game.restrict(&mut entry);
         }
         if requires_remote {
-            validate_event(&mut entry)?;
-            if let Some(id) = self
-                .history
-                .paper_receipt(entry.message_id.clone(), digest)
-                .await?
-            {
+            let Some(record) = entry.record.as_ref() else {
+                return Err(HistoryError::Invalid("missing record"));
+            };
+            let Destination::Private { author, .. } = destination(record)? else {
+                return Err(HistoryError::Invalid("private destination required"));
+            };
+            if let Some(id) = self.private_receipt(
+                &format!("game:{}:{}", author.id, entry.message_id),
+                &hex::encode(digest),
+            )? {
                 return Ok(id);
             }
-            // Looking up the receipt can suspend. Check a new submission against the current
-            // projections rather than the ones that were present when the request arrived.
             let view = self.game().ok_or(HistoryError::Busy)?;
             view.restrict(&mut entry);
             let Some(record) = &entry.record else {
@@ -103,6 +133,13 @@ impl ChatService {
             }
             require_readable_recipient(&entry)?;
         }
+        if entry
+            .record
+            .as_ref()
+            .is_some_and(|r| matches!(destination(r), Ok(Destination::Private { .. })))
+        {
+            return self.private_live(entry, None, &hex::encode(digest), false);
+        }
         self.commit(Append {
             entry,
             admission: Admission::Paper(digest),
@@ -114,12 +151,10 @@ impl ChatService {
 struct PaperSubmission {
     entry: ChatEvent,
     requires_remote: bool,
-    parts: Option<Vec<BodyInput>>,
 }
 
 fn paper_submission(publication: ChatPublication) -> Result<PaperSubmission, HistoryError> {
     let mut requires_remote = false;
-    let mut parts = None;
     let kind = match publication.subject {
         Some(Subject::Presence(notice)) => Kind::Presence(notice),
         Some(Subject::Post(post)) => {
@@ -136,25 +171,31 @@ fn paper_submission(publication: ChatPublication) -> Result<PaperSubmission, His
                 }
                 None => return Err(HistoryError::Invalid("chat destination required")),
             };
-            if post.parts.len() > MAX_BODY_PARTS {
-                return Err(HistoryError::Invalid("invalid chat body size"));
+            let body = post
+                .body
+                .ok_or(HistoryError::Invalid("missing resolved body"))?;
+            if body.parts.iter().any(|part| {
+                part.content
+                    .as_ref()
+                    .and_then(mentioned_person)
+                    .and_then(external_account)
+                    .is_some()
+            }) {
+                return Err(HistoryError::Invalid(
+                    "Paper cannot assert external mention identities",
+                ));
             }
-            parts = Some(
-                post.parts
-                    .into_iter()
-                    .map(paper_part)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
             Kind::User(ChatUserRecord {
                 destination: Some(destination),
                 author: post.author.map(player_principal),
-                body: None,
+                body: Some(body),
             })
         }
         None => return Err(HistoryError::Invalid("Paper publication subject required")),
     };
     Ok(PaperSubmission {
         entry: ChatEvent {
+            game_sessions: None,
             message_id: publication.message_id,
             record: Some(ChatRecord {
                 platform: "game".into(),
@@ -164,37 +205,5 @@ fn paper_submission(publication: ChatPublication) -> Result<PaperSubmission, His
             visibility: publication.visibility_limit,
         },
         requires_remote,
-        parts,
     })
-}
-
-fn paper_part(part: post::Part) -> Result<BodyInput, HistoryError> {
-    match part.input {
-        Some(post::part::Input::Resolved(part)) => {
-            if part
-                .content
-                .as_ref()
-                .and_then(mentioned_person)
-                .and_then(external_account)
-                .is_some()
-            {
-                return Err(HistoryError::Invalid(
-                    "Paper cannot assert external mention identities",
-                ));
-            }
-            Ok(BodyInput::Resolved(part))
-        }
-        Some(post::part::Input::PlayerMention(mention))
-            if mentions::valid_name(&mention.player_name) && valid_runs(&mention.runs) =>
-        {
-            Ok(BodyInput::OfflineMention {
-                name: mention.player_name,
-                runs: mention.runs,
-            })
-        }
-        Some(post::part::Input::PlayerMention(_)) => {
-            Err(HistoryError::Invalid("invalid player mention candidate"))
-        }
-        None => Err(HistoryError::Invalid("post part required")),
-    }
 }

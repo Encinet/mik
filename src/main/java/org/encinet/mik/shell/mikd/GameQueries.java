@@ -1,6 +1,8 @@
 package org.encinet.mik.shell.mikd;
 
 import org.bukkit.Bukkit;
+import org.encinet.mik.feature.community.chat.game.GameChatDirectory;
+import org.encinet.mik.feature.community.chat.bridge.GamePrivateExchange;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.Plugin;
 import org.encinet.mik.feature.player.security.GameAccountFacts;
@@ -23,6 +25,7 @@ public final class GameQueries {
         AssistantToolResult execute(AssistantToolCall call, int remainingMs) throws Exception;
     }
 
+    private final GameChatDirectory chat;
     private final Plugin plugin;
     private final Supplier<List<BanRecord>> activeBans;
     private final BiFunction<UUID, String, GameAccountFacts> accountFacts;
@@ -32,8 +35,9 @@ public final class GameQueries {
 
     public GameQueries(Plugin plugin, Supplier<List<BanRecord>> activeBans,
                BiFunction<UUID, String, GameAccountFacts> accountFacts, BiPredicate<UUID, String> accountAllowed,
-               GameProfileFacts profiles, AssistantTools assistantTools) {
+               GameProfileFacts profiles, AssistantTools assistantTools, GameChatDirectory chat) {
         this.plugin = plugin;
+        this.chat = chat;
         this.activeBans = activeBans;
         this.accountFacts = accountFacts;
         this.accountAllowed = accountAllowed;
@@ -57,6 +61,13 @@ public final class GameQueries {
                 }
                 var profile = await(Bukkit.getScheduler().callSyncMethod(plugin, () -> profiles.profile(query)), job);
                 yield (profile == null ? reply.setNotFound(GameQueryEmpty.getDefaultInstance()) : reply.setGameProfile(profile)).build();
+            }
+            case GAME_PRIVATE -> {
+                var query = job.getGamePrivate();
+                var scope = GamePrivateExchange.scope(query);
+                var key = await(Bukkit.getScheduler().callSyncMethod(plugin,
+                        () -> chat.privateKey(scope, query.getSealed().isEmpty())), job);
+                yield reply.setGamePrivate(GamePrivateExchange.finish(query, key)).build();
             }
             case ASSISTANT_TOOL -> reply.setAssistantTool(
                     assistantTools.execute(job.getAssistantTool(), job.getRemainingMs())).build();

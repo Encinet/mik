@@ -8,7 +8,6 @@ use super::{
     framing::Output,
     invalid,
     progress::{HistoryCommit, Progress},
-    scope::{guard_write, scope_ended},
 };
 use crate::domains::chat::now;
 use serde_json::json;
@@ -42,6 +41,18 @@ pub(super) async fn execute(
     };
     let state = session.state.clone();
     let admitted = lease.clone();
+    if lane == Lane::Live
+        && kind == APPLICATION
+        && let Some(reply) = web.private_request(session, &lease, body).await
+    {
+        return Ok(Some((
+            lease,
+            application::Replies::Single(application::Reply::Ordinary(reply)),
+        )));
+    }
+    if body.len() > record::MAX_REQUEST {
+        return Err(invalid());
+    }
     let reply = application::request(
         web,
         &lease,
@@ -71,18 +82,10 @@ pub(super) async fn write_live_reply(
             }
             output.json(&reply).await
         }
-        application::Replies::Single(application::Reply::Receipts(mut items)) => {
-            let Some(game) = web.chat.game() else {
-                return output.json(&application::error("", "chat_busy")).await;
-            };
-            let hidden = game.hidden_from(&lease.grant.player_uuid);
-            items.retain(|receipt| receipt.visible_to(&hidden));
-            let reply = json!({"type":"receipts", "items":items});
-            guard_write(
-                output.json(&reply),
-                scope_ended(web, session, lease, &game, &hidden),
-            )
-            .await
+        application::Replies::Single(application::Reply::Receipts(items)) => {
+            output
+                .json(&json!({"type":"receipts", "items":items}))
+                .await
         }
         _ => Err(invalid()),
     }

@@ -4,17 +4,17 @@ import org.encinet.mik.feature.community.chat.model.ChatChannel;
 
 import java.util.UUID;
 
-public record ChatChannelState(ChatChannel channel, UUID targetId, String targetName) {
+record ChatChannelState(ChatChannel channel, UUID targetId) {
 
-    public static ChatChannelState publicChannel() {
-        return new ChatChannelState(ChatChannel.PUBLIC, null, null);
+    static ChatChannelState publicChannel() {
+        return new ChatChannelState(ChatChannel.PUBLIC, null);
     }
 
-    public static ChatChannelState staff() {
-        return new ChatChannelState(ChatChannel.STAFF, null, null);
+    static ChatChannelState staff() {
+        return new ChatChannelState(ChatChannel.STAFF, null);
     }
 
-    public static ChatChannelState privateChannel(UUID targetId, String targetName) {
-        return new ChatChannelState(ChatChannel.PRIVATE, targetId, targetName);
+    static ChatChannelState privateChannel(UUID targetId) {
+        return new ChatChannelState(ChatChannel.PRIVATE, targetId);
     }
 }

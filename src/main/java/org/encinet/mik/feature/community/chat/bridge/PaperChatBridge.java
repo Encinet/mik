@@ -6,6 +6,7 @@ import org.bukkit.plugin.Plugin;
 import org.encinet.mik.feature.community.chat.game.ChatRelay;
 import org.encinet.mik.feature.community.chat.game.GameChatDirectory.GamePeer;
 import org.encinet.mik.feature.community.chat.game.GameChatDirectory.WebPeer;
+import org.encinet.mik.feature.community.chat.model.ChatContent;
 import org.encinet.mik.feature.community.chat.model.ChatDelivery;
 import org.encinet.mik.feature.community.chat.model.ChatMessage;
 import org.encinet.mik.feature.community.chat.model.ChatPresence;
@@ -127,7 +128,7 @@ public final class PaperChatBridge implements ChatRelay, AutoCloseable {
         for (var peer : peers) {
             var wire = ChatGamePeer.newBuilder()
                     .setPlayer(ChatPlayer.newBuilder().setId(peer.id().toString()).setName(peer.name()))
-                    .setEligible(peer.eligible()).setStaff(peer.staff());
+                    .setEligible(peer.eligible()).setStaff(peer.staff()).setChatSession(peer.sessionId());
             peer.viewers().ifPresent(viewers -> {
                 var bits = new BitSet(peers.size());
                 for (UUID viewer : viewers) bits.set(positions.get(viewer));
@@ -141,7 +142,15 @@ public final class PaperChatBridge implements ChatRelay, AutoCloseable {
     public static List<WebPeer> decodeRoster(ChatWebRoster roster) {
         return roster.getPlayersList().stream()
                 .map(peer -> new WebPeer(UUID.fromString(peer.getPlayer().getId()), peer.getPlayer().getName(),
-                        peer.getConnections(), peer.getStaff())).toList();
+                        peer.getConnections())).toList();
+    }
+
+    @Override public BooleanSupplier connection() { return daemon.chatConnection(); }
+
+    @Override public CompletionStage<ChatContent> resolve(
+            ChatMessage message, Optional<Set<UUID>> visibility, boolean broadcast, BooleanSupplier authorized) {
+        return daemon.resolveChat(ChatRecordCodec.resolution(message, visibility, broadcast), authorized)
+                .thenApply(body -> ChatRecordCodec.resolved(message.content(), body));
     }
 
     @Override public CompletionStage<Outcome> publish(ChatMessage message, Optional<Set<UUID>> visibility,

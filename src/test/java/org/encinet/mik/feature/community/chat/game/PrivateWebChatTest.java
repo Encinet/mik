@@ -20,6 +20,7 @@ import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
 import org.encinet.mik.feature.community.chat.ChatModule;
 import org.encinet.mik.feature.community.chat.bridge.PaperChatBridge;
+import org.encinet.mik.feature.community.chat.bridge.GamePrivateExchange;
 import org.encinet.mik.feature.community.chat.settings.ChatDelayOption;
 import org.encinet.mik.feature.community.chat.settings.ChatSettingsStore;
 import org.encinet.mik.feature.player.guidance.TipTestScope;
@@ -105,6 +106,17 @@ class PrivateWebChatTest {
             @Override public String t(Language locale, Message message, Object... args) { return message.name(); }
         };
         var daemon = mock(RequestPort.class);
+        when(daemon.chatConnection()).thenReturn(() -> true);
+        when(daemon.resolveChat(any(), any(BooleanSupplier.class))).thenAnswer(call -> {
+            org.encinet.mik.protocol.ChatResolution request = call.getArgument(0);
+            var result = org.encinet.mik.protocol.ChatResolved.newBuilder();
+            for (var group : request.getGroupsList()) {
+                var body = org.encinet.mik.protocol.ChatBody.newBuilder();
+                for (var run : group.getRunsList()) body.addParts(org.encinet.mik.protocol.ChatPart.newBuilder().setText(run));
+                result.addGroups(body);
+            }
+            return CompletableFuture.completedFuture(result.build());
+        });
         when(daemon.publishChat(any(ChatPublication.class), any(BooleanSupplier.class))).thenAnswer(call -> {
             var request = new Write(call.getArgument(0), call.getArgument(1), new CompletableFuture<>());
             requests.add(request);
@@ -116,7 +128,7 @@ class PrivateWebChatTest {
                 new PlayerSourceRenderer(mock(BedrockPlayerDetector.class), language), tips, (_, _) -> false);
         game = chat.game();
         var bridge = new PaperChatBridge(plugin, daemon, game::deliverRouted, game::deliverWebPresence);
-        directory.replaceWebPeers(List.of(new GameChatDirectory.WebPeer(recipientId, "Reader", 1, false)));
+        directory.replaceWebPeers(List.of(new GameChatDirectory.WebPeer(recipientId, "Reader", 1)));
         sender = player(UUID.randomUUID(), "Writer");
         chat.enable(bridge);
         game.switchPrivate(sender, "Reader");
@@ -132,6 +144,35 @@ class PrivateWebChatTest {
         }
     }
 
+    @Test void gameCopyIsBoundToTheSpecificLoginAndOneTimeKey() throws Exception {
+        var query = org.encinet.mik.protocol.GamePrivateQuery.newBuilder().setScope(
+                org.encinet.mik.protocol.GamePrivateScope.newBuilder()
+                        .setConnectionId("browser").setRequestId(UUID.randomUUID().toString())
+                        .setSenderUuid(sender.getUniqueId().toString()).setTargetUuid(recipientId.toString())
+                        .setSessions(org.encinet.mik.protocol.ChatGameSessions.newBuilder()
+                                .setSender(directory.liveSession(sender.getUniqueId())))).build();
+        var scope = GamePrivateExchange.scope(query);
+        byte[] key = GamePrivateExchange.finish(query, directory.privateKey(scope, true)).getKey().toByteArray();
+        assertEquals(32, key.length);
+        var cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"));
+        var sealed = query.toBuilder().setSealed(com.google.protobuf.ByteString.copyFrom(cipher.getIV())
+                .concat(com.google.protobuf.ByteString.copyFrom(cipher.doFinal("game copy".getBytes(java.nio.charset.StandardCharsets.UTF_8))))).build();
+        var other = sealed.toBuilder().setScope(query.getScope().toBuilder().setRequestId("different")).build();
+        assertNull(directory.privateKey(GamePrivateExchange.scope(other), false));
+        assertEquals("game copy", GamePrivateExchange.finish(sealed, directory.privateKey(scope, false)).getText());
+        assertNull(directory.privateKey(scope, false));
+        assertNotNull(directory.privateKey(scope, true));
+        UUID id = sender.getUniqueId();
+        online.remove(id);
+        assertNull(directory.privateKey(scope, false));
+        player(id, "Writer");
+        assertNull(directory.privateKey(scope, false));
+        directory.refresh();
+        assertNull(directory.privateKey(scope, false));
+        assertNotEquals(query.getScope().getSessions().getSender(), directory.liveSession(id));
+    }
+
     @Test void commandWaitsForPersistenceBeforeShowingTheLocalEcho() {
         game.sendTemporaryPrivateCommand(sender, "Reader", "only one copy");
         assertTrue(lines.get(sender).isEmpty(), "A local echo must not look like successful web delivery");
@@ -142,7 +183,7 @@ class PrivateWebChatTest {
         assertEquals(recipientId.toString(), entry.getPost().getDirect().getRecipient().getId());
         request.response().complete(null);
         assertTrue(lines.get(sender).getFirst().endsWith("only one copy"));
-        assertEquals(Message.CHAT_PRIVATE_WEB_SAVED.name(), lines.get(sender).getLast());
+        assertEquals(Message.CHAT_PRIVATE_WEB_FORWARDED.name(), lines.get(sender).getLast());
         assertEquals(1, requests.size());
         game.sendReplyCommand(sender, "follow up");
         assertEquals(recipientId.toString(), requests.getLast().publication().getPost().getDirect().getRecipient().getId());
@@ -167,15 +208,12 @@ class PrivateWebChatTest {
         verifyNoInteractions(console);
     }
 
-    @Test void nativeChannelMarksTheSendersEchoPendingAndNeverBroadensTheFinalAudience() {
+    @Test void nativeChannelDoesNotEchoOrSubmitAnEmptyFinalAudience() {
         var event = event("private draft");
         game.onChatRoute(event);
-        var rendered = event.renderer().render(sender, sender.displayName(), event.message(), sender);
-        assertTrue(plain(rendered).startsWith(Message.CHAT_PRIVATE_WEB_PENDING.name()));
-        event.viewers().remove(sender);
-        game.onChatCommit(event);
+        PaperChatEvents.finish(game, event, finalEvent -> finalEvent.viewers().clear());
         assertTrue(requests.isEmpty());
-        assertEquals(List.of(Message.CHAT_PRIVATE_WEB_NOT_SUBMITTED.name()), lines.get(sender));
+        assertTrue(lines.get(sender).isEmpty());
         verifyNoInteractions(console);
     }
 
@@ -183,9 +221,9 @@ class PrivateWebChatTest {
         var event = event("original");
         game.onChatRoute(event);
         event.message(Component.text("edited by another plugin"));
-        game.onChatCommit(event);
+        PaperChatEvents.finish(game, event);
         var request = requests.getFirst();
-        assertEquals("edited by another plugin", request.publication().getPost().getParts(0).getResolved().getText().getText());
+        assertEquals("edited by another plugin", request.publication().getPost().getBody().getParts(0).getText().getText());
         assertEquals(1, requests.size());
     }
 
@@ -245,10 +283,10 @@ class PrivateWebChatTest {
         var event = event("should not cross the event audience");
         game.onChatRoute(event);
         event.viewers().remove(recipient);
-        game.onChatCommit(event);
+        PaperChatEvents.finish(game, event);
 
         assertTrue(requests.isEmpty());
-        assertTrue(lines.get(sender).isEmpty(), "No web submission was attempted");
+        assertTrue(lines.get(sender).stream().noneMatch(line -> line.contains("FORWARDED")));
         game.sendReplyCommand(recipient, "no unseen message may change the reply target");
         assertEquals(List.of(Message.CHAT_PRIVATE_NO_REPLY_TARGET.name()), lines.get(recipient));
         assertTrue(requests.isEmpty());

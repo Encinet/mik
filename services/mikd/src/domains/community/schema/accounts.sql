@@ -1,6 +1,3 @@
-PRAGMA application_id=0x4d494b43;
-PRAGMA user_version=1;
-
 CREATE TABLE accounts (
     id TEXT PRIMARY KEY CHECK(length(id)=36),
     display_name TEXT CHECK(length(trim(display_name))>0)

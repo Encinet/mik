@@ -36,6 +36,7 @@ impl ChatService {
             self.game()
         };
         let mut entry = ChatEvent {
+            game_sessions: None,
             message_id: Uuid::new_v4().to_string(),
             record: Some(ChatRecord {
                 created_at_ms: now(),

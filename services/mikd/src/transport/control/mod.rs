@@ -43,7 +43,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 
 // These contracts have different business semantics even though the frame and envelope are v1.
 const ASSISTANT_TURNS: &str = "assistant-turns.v9";
-const CHAT_MESSAGES: &str = "chat-messages.v1";
+const CHAT_MESSAGES: &str = "chat-messages.v3";
 const LOGIN_RECEIPT: &str = "web-login-receipt.v1";
 const GOVERNANCE_DELIVERY: &str = "governance-delivery.v1";
 const CONSOLE: &str = "console.v1";

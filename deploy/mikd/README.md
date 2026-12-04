@@ -50,6 +50,8 @@ readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | 
 - **改后台配置**后，在 [控制台](#本机运维)的 Overview 页按 `r` 重启。修改单元时先执行 `sudo systemctl daemon-reload`。
 - **更新程序：** 安装同一提交构建的 `mikd` 和 Paper 插件。重启两个进程后按[部署验收](#部署验收)检查。保留现有数据目录，不用空库覆盖存档。
 
+全新安装会初始化社区库和聊天库。mikd 在开放 Paper、管理和网页监听前校验数据库格式，社区库须为版本 1，聊天库须为版本 8。
+
 预检时沿用待部署的二进制、环境和启动参数，将 `serve` 换成 `validate`，检查配置和公告文件。
 
 ## 本机运维
@@ -110,10 +112,11 @@ MikData 通过受限链路访问私有 HTTP API `127.0.0.1:35353`。网页聊天
 ```
 
 1. 保留 `https://mcmik.top` 的网页 Origin 和代理转发的 `X-Forwarded-Proto: https`。将原有聊天域名配置为 Tunnel 的公开主机名。
-2. mikd 首次启动新版聊天监听时生成 `/var/lib/mikd/web-chat-p256.key` 和 `/var/lib/mikd/web-chat-ml-dsa.key`，以权限 `0600` 保存两个 PKCS#8 私钥。备份这两个文件。启动日志 `mikd Web chat public key` 输出合并后的公钥，依次为 65 字节的 P-256 公钥与 1952 字节的 ML-DSA-65 公钥，再整体以无填充 Base64url 编码。将日志中的完整值设为 MikWeb 的构建变量 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY` 后重新构建。
-3. 配套更新 mikd 和 MikWeb。管理界面的 Web chat 应显示端口 35354；用已登录浏览器验证发言、历史补读和跨标签页退出。协议版本见[网页授权与传输](../../docs/chat.md#网页授权与传输)。
+2. 独立生成两份各 32 字节的随机数，以无填充 Base64url 编码。每次可执行 `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` 生成一份。第一份以 `MIKDATA_TO_MIKD_CHAT_TOKEN` 同名同值写入 `/etc/mikd/secrets.env` 和 MikData Worker Secret，用于调用 mikd 的私有聊天接口。第二份只写入 MikData Worker Secret `MIKDATA_CHAT_LEASE_MASTER_KEY`，用于派生每个会话的续期密钥。mikd 缺少有效控制凭据时，聊天监听关闭，独立 HTTP 接口和 Paper IPC 仍可启动。
+3. 重启 mikd。首次开启聊天监听时，mikd 在 `/var/lib/mikd/web-chat-ml-dsa-87.key` 生成权限为 `0600` 的 PKCS#8 身份私钥。备份该文件。通过可信的运维渠道读取启动日志 `mikd Web chat public key` 的完整值（2592 字节公钥，无填充 Base64url 共 3456 字符），设为 `NEXT_PUBLIC_WEB_CHAT_PUBLIC_KEY` 后重新构建 MikWeb。
+4. 配套发布 MikData、mikd 和 MikWeb，让已打开的聊天页刷新。轮换 `MIKDATA_TO_MIKD_CHAT_TOKEN` 时同步更新 MikData 和 mikd 并重启 mikd。轮换 `MIKDATA_CHAT_LEASE_MASTER_KEY` 后，旧租约到期，浏览器需要重新取得授权。验证发言、历史补读与跨标签页退出。握手格式见[网页授权与传输](../../docs/chat.md#网页授权与传输)。
 
-mikd 需要出站 HTTPS 访问 `https://data.mcmik.top/chat/check` 核验租约。聊天页的同源 `/api/chat/session` 和 `/api/chat/connect` 由 CDN 重写给 MikData。
+mikd 需要出站 HTTPS 访问 `https://data.mcmik.top/chat/check` 核验租约。同源 `/api/auth/me` 在无会话 Cookie 时由 CDN 返回静态访客结果，有 Cookie 时重写到 MikData 的 `/auth/session`。`/api/chat/connect` 由 CDN 转给 MikData，浏览器先凭网站会话领票，再凭已完成握手的连接绑定授权。私网的 `/api/chat/admit`、`/api/chat/binding`、`/api/chat/authorize` 和 `/api/chat/revoke` 在读取请求体前校验唯一的 Bearer 服务凭据。通过保密的私网隧道连接这些路由，代理日志应排除授权头和授权请求体。公网 Tunnel 只回源到 WebSocket 监听，在 Cloudflare 边缘对 `/ws` 的 Upgrade 请求按客户端 IP 限速，保证回源的 `CF-Connecting-IP` 由 Cloudflare 设置。
 
 ## 社交平台
 

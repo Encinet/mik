@@ -45,6 +45,8 @@ public final class ChatModule {
                 messages, tips, menuChatInput, ledger::allowMessage);
     }
 
+    public GameChatDirectory directory() { return directory; }
+
     public GameChatController game() { return game; }
 
     public void enable(ChatRelay relay) {
@@ -61,6 +63,5 @@ public final class ChatModule {
     }
 
     public void registerCommands(LifecycleEventManager<Plugin> manager) { game.registerCommands(manager); }
-    public void openSettingsMenu(Player player) { game.openSettingsMenu(player); }
     public MenuPanel settingsPanel(Player player, Runnable redraw) { return game.settingsPanel(player, redraw); }
 }

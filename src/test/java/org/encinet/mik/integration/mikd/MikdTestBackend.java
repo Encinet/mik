@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Owns a real isolated daemon for game-side domain behavior tests. */
 public final class MikdTestBackend implements AutoCloseable {
+    static final String CHAT_CONTROL_TOKEN = "C".repeat(42) + "A";
     private final Process process;
     private final MikdClient client;
     private final Path communication;
@@ -62,6 +63,7 @@ public final class MikdTestBackend implements AutoCloseable {
             ProcessBuilder builder = new ProcessBuilder(command);
             // The subprocess must not read deployed databases, keys, or integration configuration.
             builder.environment().keySet().removeIf(name -> name.startsWith("MIKD_"));
+            if (web) builder.environment().put("MIKDATA_TO_MIKD_CHAT_TOKEN", CHAT_CONTROL_TOKEN);
             process = builder
                     .redirectError(ProcessBuilder.Redirect.appendTo(communication.resolve("daemon.log").toFile()))
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
@@ -98,7 +100,7 @@ public final class MikdTestBackend implements AutoCloseable {
                 var status = client.status(ConnectionRole.GENERAL).get(Math.max(1, deadline - System.nanoTime()),
                         TimeUnit.NANOSECONDS).daemon();
                 var ready = status.getReadyDomainsList();
-                if (ready.contains("chat")) return;
+                if (ready.contains("chat") && client.chatConnection().getAsBoolean()) return;
             } catch (ExecutionException failure) {
                 // The first status may time out while the isolated process is still starting.
                 if (!process.isAlive()) throw failure;

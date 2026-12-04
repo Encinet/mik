@@ -4,6 +4,7 @@ import org.encinet.mik.shared.i18n.Message;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /** Immutable platform-neutral semantic chat content. */
 public record ChatContent(List<ChatNode> nodes) {
@@ -38,6 +39,21 @@ public record ChatContent(List<ChatNode> nodes) {
     public static ChatContent plain(String text) {
         return new ChatContent(List.of(new ChatNode.Text(
                 Objects.requireNonNull(text, "text"), ChatStyle.EMPTY)));
+    }
+
+    /** Adjacent editable runs share one text range. References and verbatim nodes split that range. */
+    public void visitTextGroups(Consumer<List<ChatNode.Text>> group, Consumer<ChatNode> fixed) {
+        List<ChatNode.Text> runs = new ArrayList<>();
+        for (var node : nodes) {
+            if (node instanceof ChatNode.Text text && !text.verbatim()) {
+                runs.add(text);
+            } else {
+                if (!runs.isEmpty()) group.accept(List.copyOf(runs));
+                runs.clear();
+                fixed.accept(node);
+            }
+        }
+        if (!runs.isEmpty()) group.accept(List.copyOf(runs));
     }
 
     /** Resolve only transport-authored descriptions; literal user text remains untouched. */

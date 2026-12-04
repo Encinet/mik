@@ -4,6 +4,8 @@ import org.encinet.mik.protocol.AnnouncementResult;
 import org.encinet.mik.protocol.AssistantCommand;
 import org.encinet.mik.protocol.AssistantResult;
 import org.encinet.mik.protocol.ChatPublication;
+import org.encinet.mik.protocol.ChatResolution;
+import org.encinet.mik.protocol.ChatResolved;
 import org.encinet.mik.protocol.ConnectionRole;
 import org.encinet.mik.protocol.GameQueryExchange;
 import org.encinet.mik.protocol.GameQueryWork;
@@ -53,8 +55,13 @@ public interface RequestPort {
 
     CompletableFuture<PaperStateAccepted> publish(PaperStateUpdate snapshot);
 
-    /** Completes successfully only after a matching persistence receipt. */
+    /** Captures the negotiated uplink. Once disconnected this handle can never become current again. */
+    BooleanSupplier chatConnection();
+
+    /** Completes successfully only after a matching publication receipt. */
     CompletableFuture<Void> publishChat(ChatPublication publication, BooleanSupplier authorized);
+
+    CompletableFuture<ChatResolved> resolveChat(ChatResolution request, BooleanSupplier authorized);
 
     CompletableFuture<List<PaperChatDelivery>> pollChat();
 

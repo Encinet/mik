@@ -2,16 +2,16 @@ package org.encinet.mik.integration.mikd;
 
 import com.google.gson.JsonParser;
 import org.encinet.mik.feature.community.chat.bridge.ChatRecordCodec;
-import org.encinet.mik.feature.community.chat.input.AuthorizedChatMarkup;
+import org.encinet.mik.feature.community.chat.bridge.GamePrivateExchange;
+import org.encinet.mik.feature.community.chat.game.GamePrivateKeys;
 import org.encinet.mik.feature.community.chat.model.ChatMentions;
 import org.encinet.mik.feature.community.chat.model.ChatMessageId;
 import org.encinet.mik.feature.community.chat.model.ChatPresence;
-import org.encinet.mik.feature.community.chat.model.ChatProcessingContext;
-import org.encinet.mik.feature.community.chat.parse.ChatProcessor;
 import org.encinet.mik.test.ChatTestMessages;
 import org.encinet.mik.protocol.ChatGamePeer;
 import org.encinet.mik.protocol.ChatGameRoster;
 import org.encinet.mik.protocol.ChatDestination;
+import org.encinet.mik.protocol.ChatDescription;
 import org.encinet.mik.protocol.ChatPlayer;
 import org.encinet.mik.protocol.ChatPublication;
 import org.encinet.mik.protocol.ChatPart;
@@ -55,7 +55,7 @@ public final class WebChatInteropHarness {
             var owner = ChatPlayer.newBuilder().setId("11111111-1111-4111-8111-111111111111").setName("Owner");
             var privatePost = ChatPublication.Post.newBuilder().setAuthor(writer)
                     .setDirect(ChatPublication.Direct.newBuilder().setRecipient(owner))
-                    .addParts(ChatPublication.Post.Part.newBuilder().setResolved(ChatPart.newBuilder()
+                    .setBody(org.encinet.mik.protocol.ChatBody.newBuilder().addParts(ChatPart.newBuilder()
                             .setText(ChatTextRun.newBuilder().setText("仅接收者可读 ".repeat(160)))));
             daemon.publishChat(ChatPublication.newBuilder().setMessageId("private-interop")
                     .setCreatedAtMs(System.currentTimeMillis()).setPost(privatePost).build(), () -> true)
@@ -67,17 +67,20 @@ public final class WebChatInteropHarness {
             for (int index = 0; index < 270; index++) {
                 String id = "interop-" + index;
                 var post = ChatPublication.Post.newBuilder().setRoom(ChatDestination.Room.PUBLIC).setAuthor(writer)
-                        .addParts(ChatPublication.Post.Part.newBuilder().setResolved(ChatPart.newBuilder().setText(ChatTextRun.newBuilder()
+                        .setBody(org.encinet.mik.protocol.ChatBody.newBuilder().addParts(ChatPart.newBuilder().setText(ChatTextRun.newBuilder()
                                 .setText("跨端历史 " + index + " 🌍 " + "repeated multilingual text 历史内容 ".repeat(10)))));
                 var publication = ChatPublication.newBuilder().setMessageId(id)
                         .setCreatedAtMs(System.currentTimeMillis()).setPost(post).build();
                 daemon.publishChat(publication, () -> true).get(5, TimeUnit.SECONDS);
             }
             String wiki = "zh.minecraft.wiki/w/%E9%92%BB%E7%9F%B3";
-            var content = new ChatProcessor(new AuthorizedChatMarkup()::parse).process(wiki, ChatProcessingContext.linksOnly());
-            var publication = ChatRecordCodec.publication(ChatTestMessages.minecraft("Writer", content),
-                    java.util.Optional.empty(), false);
-            daemon.publishChat(publication, () -> true).get(5, TimeUnit.SECONDS);
+            var draft = ChatTestMessages.minecraft("Writer", org.encinet.mik.feature.community.chat.model.ChatContent.plain(wiki));
+            try (var relay = new org.encinet.mik.feature.community.chat.bridge.PaperChatBridge(null, daemon, null, null)) {
+                var content = relay.resolve(draft, java.util.Optional.empty(), false, () -> true)
+                        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var publication = ChatRecordCodec.publication(draft.withContent(content), java.util.Optional.empty(), false);
+                daemon.publishChat(publication, () -> true).get(5, TimeUnit.SECONDS);
+            }
             daemon.publishChat(ChatRecordCodec.publication(new ChatPresence(ChatMessageId.random(), java.time.Instant.now(),
                     UUID.fromString(writer.getId()), writer.getName(), true),
                     java.util.Optional.empty()), () -> true)
@@ -85,18 +88,32 @@ public final class WebChatInteropHarness {
             var status = daemon.status(ConnectionRole.GENERAL).get(5, TimeUnit.SECONDS).daemon();
             if (status.getWebChatPort() == 0) throw new IllegalStateException(backend.log());
             var delivery = new CompletableFuture<PaperChatDelivery>();
+            var notice = new CompletableFuture<PaperChatDelivery>();
             var addPeer = new AtomicBoolean();
+            var webOnly = new AtomicBoolean();
+            String writerSession = UUID.randomUUID().toString();
+            String otherSession = UUID.randomUUID().toString();
+            var keys = new GamePrivateKeys();
+            var gameQueries = new GameQueryWorker("private-game-queries", daemon::gameQuery, job -> {
+                var query = job.getGamePrivate();
+                boolean current = !webOnly.get() && query.getScope().getSessions().getSender().isEmpty()
+                        && query.getScope().getSessions().getTarget().equals(writerSession)
+                        && query.getScope().getSenderUuid().equals(owner.getId()) && query.getScope().getTargetUuid().equals(writer.getId());
+                return GameQueryReply.newBuilder().setId(job.getId()).setGamePrivate(GamePrivateExchange.finish(query,
+                        current ? keys.key(GamePrivateExchange.scope(query), query.getSealed().isEmpty()) : null)).build();
+            });
             var initialRoster = new CompletableFuture<Void>();
             var state = Thread.ofVirtual().start(() -> {
                 try {
                     var update = PaperStateUpdate.newBuilder().setServer(GameStatusView.getDefaultInstance())
                             .setPublicRoster(GameRoster.getDefaultInstance()).setChatRoster(ChatGameRoster.newBuilder()
-                                    .addPlayers(ChatGamePeer.newBuilder().setPlayer(writer).setEligible(true)));
+                                    .addPlayers(ChatGamePeer.newBuilder().setPlayer(writer).setEligible(true).setChatSession(writerSession)));
                     for (long version = 1; !Thread.currentThread().isInterrupted(); version++) {
                         if (addPeer.compareAndSet(true, false)) {
                             update.setChatRoster(update.getChatRoster().toBuilder()
-                                    .addPlayers(ChatGamePeer.newBuilder().setPlayer(other).setEligible(true)));
+                                    .addPlayers(ChatGamePeer.newBuilder().setPlayer(other).setEligible(true).setChatSession(otherSession)));
                         }
+                        if (webOnly.get()) update.setChatRoster(ChatGameRoster.getDefaultInstance());
                         daemon.publish(update.setVersion(version).build()).get();
                         initialRoster.complete(null);
                         Thread.sleep(1000);
@@ -108,7 +125,14 @@ public final class WebChatInteropHarness {
                 try {
                     while (!Thread.currentThread().isInterrupted()) {
                         for (var entry : daemon.pollChat().get()) {
-                            if (entry.getEvent().getRecord().hasUser()) delivery.complete(entry);
+                            var record = entry.getEvent().getRecord();
+                            if (!record.hasUser()) continue;
+                            var post = record.getUser();
+                            if (post.getDestination().getRoom() == ChatDestination.Room.PUBLIC && post.getDestination().hasRoom())
+                                delivery.complete(entry);
+                            if (post.getBody().getPartsCount() == 1 && post.getBody().getParts(0).hasDescription() &&
+                                    post.getBody().getParts(0).getDescription().getKind() == ChatDescription.Kind.ENCRYPTED_PRIVATE)
+                                notice.complete(entry);
                         }
                     }
                 } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
@@ -136,7 +160,10 @@ public final class WebChatInteropHarness {
                 var publicKey = backend.log().lines().filter(line -> line.startsWith(prefix))
                         .map(line -> line.substring(prefix.length())).findFirst().orElseThrow();
                 command.environment().put("MIK_CHAT_PUBLIC_KEY", publicKey);
+                command.environment().put("MIK_CHAT_CONTROL_TOKEN", MikdTestBackend.CHAT_CONTROL_TOKEN);
+                command.environment().put("MIK_CHAT_ADMISSION_URL", "http://127.0.0.1:" + status.getWebApiPort() + "/api/chat/admit");
                 command.environment().put("MIK_CHAT_INTEROP_URL", "ws://127.0.0.1:" + status.getWebChatPort());
+                long loginTime = System.currentTimeMillis();
                 var client = command.start();
                 var output = new CompletableFuture<Boolean>();
                 var reader = Thread.ofVirtual().start(() -> {
@@ -145,30 +172,34 @@ public final class WebChatInteropHarness {
                         for (String line; (line = lines.readLine()) != null;) {
                             if (line.startsWith("AUTHORIZE ")) {
                                 var grant = JsonParser.parseString(line.substring(10)).getAsJsonObject();
+                                int expectedStatus = grant.has("expectedStatus") ? grant.remove("expectedStatus").getAsInt() : 200;
                                 long now = System.currentTimeMillis();
                                 String uuid = grant.get("playerUuid").getAsString();
                                 var player = List.of(owner, writer, other).stream().filter(p -> p.getId().equals(uuid))
                                         .findFirst().orElseThrow();
                                 grant.addProperty("playerName", player.getName());
-                                grant.addProperty("sessionRef", uuid.substring(0, 1).repeat(43));
-                                grant.addProperty("renewalToken", "b".repeat(43));
-                                grant.addProperty("authenticatedAt", now);
+                                grant.addProperty("sessionRef", uuid.substring(0, 1).repeat(42) + "A");
+                                grant.addProperty("renewalKey", "b".repeat(64));
+                                grant.addProperty("authenticatedAt", loginTime);
                                 grant.addProperty("checkedAt", now);
                                 grant.addProperty("expiresAt", now + 60_000);
                                 var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + status.getWebApiPort() + "/api/chat/authorize"))
+                                        .header("Authorization", "Bearer " + MikdTestBackend.CHAT_CONTROL_TOKEN)
                                         .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(grant.toString())).build();
                                 var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-                                if (response.statusCode() != 200) throw new IllegalStateException(response.body());
+                                if (response.statusCode() != expectedStatus) throw new IllegalStateException(response.body());
                             } else if (line.equals("REVOKE_OWNER")) {
                                 var revoke = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + status.getWebApiPort() + "/api/chat/revoke"))
+                                        .header("Authorization", "Bearer " + MikdTestBackend.CHAT_CONTROL_TOKEN)
                                         .header("Content-Type", "application/json")
-                                        .POST(HttpRequest.BodyPublishers.ofString("{\"sessionRefs\":[\"" + "1".repeat(43) + "\"]}")).build();
+                                        .POST(HttpRequest.BodyPublishers.ofString("{\"sessionRefs\":[\"" + "1".repeat(42) + "A" + "\"]}")).build();
                                 if (http.send(revoke, HttpResponse.BodyHandlers.discarding()).statusCode() != 200)
                                     throw new IllegalStateException("Could not revoke browser session");
                             } else if (line.equals("ADD_PEER")) addPeer.set(true);
+                            else if (line.equals("WEB_ONLY")) webOnly.set(true);
                             else if (line.equals("BROADCAST_STAFF")) {
                                 var post = ChatPublication.Post.newBuilder().setAuthor(writer).setRoom(ChatDestination.Room.STAFF)
-                                        .addParts(ChatPublication.Post.Part.newBuilder().setResolved(ChatPart.newBuilder()
+                                        .setBody(org.encinet.mik.protocol.ChatBody.newBuilder().addParts(ChatPart.newBuilder()
                                                 .setText(ChatTextRun.newBuilder().setText("management broadcast ".repeat(12).trim()))));
                                 var broadcast = ChatPublication.newBuilder().setCreatedAtMs(System.currentTimeMillis());
                                 daemon.publishChat(broadcast.setMessageId("staff-live").setPost(post).build(), () -> true)
@@ -185,6 +216,11 @@ public final class WebChatInteropHarness {
                     if (!output.get(55, TimeUnit.SECONDS) || !client.waitFor(5, TimeUnit.SECONDS) || client.exitValue() != 0) {
                         throw new IllegalStateException("Browser-client interoperability failed");
                     }
+                    var reminder = notice.get(5, TimeUnit.SECONDS);
+                    var privateMessage = reminder.getEvent().getRecord().getUser();
+                    if (!privateMessage.getDestination().getRecipient().getId().equals(writer.getId())
+                            || !reminder.getMentionPlayerIdsList().isEmpty())
+                        throw new IllegalStateException("Invalid audience or mentions for the encrypted private reminder");
                     var incoming = delivery.get(5, TimeUnit.SECONDS);
                     var received = incoming.getEvent().getRecord().getUser().getBody();
                     if (!received.getParts(0).getText().getText().equals("跨端发送 🌍 ")
@@ -205,6 +241,8 @@ public final class WebChatInteropHarness {
                 state.interrupt();
                 paper.interrupt();
                 policy.interrupt();
+                gameQueries.close();
+                keys.clear();
             }
         }
     }

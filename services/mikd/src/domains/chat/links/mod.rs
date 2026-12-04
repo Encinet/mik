@@ -65,14 +65,11 @@ struct Rules {
 
 #[expect(
     clippy::expect_used,
-    reason = "Embedded repository rules are covered by shared semantic fixtures"
+    reason = "Embedded link rules are validated by the parser fixtures"
 )]
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
-    let file: RuleFile = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../shared/chat/link-rules.json",
-    )))
-    .expect("chat link rule file");
+    let file: RuleFile =
+        serde_json::from_str(include_str!("rules.json")).expect("chat link rule file");
     let compile = |pattern: &str| Regex::new(pattern).expect("chat link rule pattern");
     let hosts = file
         .sites
@@ -87,7 +84,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
         ),
         tracking: file.tracking_parameters,
         bare: compile(&format!(
-            r#"(?i:(?:{hosts}))(?::[0-9]{{1,5}})?(?:[/?#][^\s<>"，。！？、；：]*)?"#
+            r#"(?i:(?:{hosts}|www\.[\p{{L}}\p{{N}}.-]+|(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{{2,63}}))(?::[0-9]+)?(?:[/?#][^\s<>"，。！？、；：]*)?"#
         )),
         short: compile(&file.short_links),
         sites: file
@@ -145,6 +142,16 @@ pub(super) fn find(text: &str) -> impl Iterator<Item = LinkMatch> {
         }
         let end = start + visible_end(link.as_str());
         let token = &text[start..end];
+        let (local, _) = token.split_once('@')?;
+        if local.starts_with('.')
+            || local.ends_with('.')
+            || local.contains("..")
+            || text[..start]
+                .ends_with(|ch: char| ch.is_ascii_alphanumeric() || "._+@-".contains(ch))
+            || text[end..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || "_@-".contains(ch))
+        {
+            return None;
+        }
         let address = token.replace('#', "%23").replace('?', "%3F");
         let url = link_destination(&format!("mailto:{address}"))?;
         let start = text[..start]
@@ -160,7 +167,10 @@ pub(super) fn find(text: &str) -> impl Iterator<Item = LinkMatch> {
         }
         let clean = without_tracking(token);
         let url = http_destination(&format!("https://{clean}"))?;
-        site(&url)?;
+        if site(&url).is_none() {
+            let domain = psl::domain(url.host_str()?.as_bytes())?;
+            domain.suffix().typ()?;
+        }
         Some((matched.start()..end, url, clean))
     });
     let short = RULES.short.find_iter(text).filter_map(|matched| {
@@ -361,6 +371,14 @@ fn is_http_destination(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+pub(super) fn resource(uri: &str) -> &'static str {
+    Url::parse(uri)
+        .ok()
+        .as_ref()
+        .and_then(site)
+        .map_or("", |site| site.resource.as_str())
+}
+
 fn site(url: &Url) -> Option<&'static Site> {
     let host = url.host_str()?.trim_end_matches('.');
     RULES.sites.iter().find(|site| site.host.is_match(host))
@@ -461,12 +479,8 @@ mod tests {
     }
 
     #[test]
-    fn shared_link_rules() {
-        let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../shared/chat/link-cases.json",
-        )))
-        .unwrap();
+    fn automatic_link_cases() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!("cases.json")).unwrap();
         for case in cases {
             let body = assemble(
                 [BodyInput::Text(ChatTextRun {

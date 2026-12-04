@@ -1,6 +1,6 @@
 """Reject incompatible fields, enums and removed tags without explicit reservations.
 
-Requires Python protobuf 7.36.1 (tools/mikd/requirements.txt).
+Requires Python protobuf 7.36.2 (tools/mikd/requirements.txt).
 The v1 descriptor defines the first release; future changes must not overwrite it.
 """
 from pathlib import Path

@@ -11,6 +11,13 @@ use prost::Message;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time::timeout};
 
+pub(super) fn resolve(chat: &ChatService, request: mik_protocol::wire::ChatResolution) -> Response {
+    match chat.resolve_paper(request) {
+        Ok(body) => result(chat_result::Value::Resolved(body)),
+        Err(_) => reply(Code::InvalidRequest),
+    }
+}
+
 pub(super) async fn publish(
     chat: &ChatService,
     publication: ChatPublication,

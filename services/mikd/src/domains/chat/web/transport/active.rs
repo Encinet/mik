@@ -29,6 +29,7 @@ pub(super) async fn live(
     progress: &Progress,
 ) -> Result<()> {
     let mut state = session.state.clone();
+    let mut private = web.open_private(session).ok_or_else(super::invalid)?;
     let mut published = None;
     let mut presence = PresenceUpdates::default();
     let deflate = output.deflate;
@@ -86,6 +87,15 @@ pub(super) async fn live(
                     write_live_reply(web, session, output, &admitted, value).await?;
                 }
             }
+            Some(packet) = private.recv() => {
+                if let Some(game) = web.chat.game() {
+                    let viewer = &lease.grant.player_uuid;
+                    let hidden = presence.hidden_for(&game, viewer);
+                    if !hidden.contains(&packet.peer) && permits_delivery(web, session, &lease, &game, &hidden) {
+                        guard_write(output.json(&packet.frame), scope_ended(web, session, &lease, &game, &hidden)).await?;
+                    }
+                }
+            }
             item = session.inbox.recv() => {
                 deliver(web, session, &lease, progress, &mut presence, output, item?).await?;
             }
@@ -122,6 +132,9 @@ async fn deliver(
             {
                 let mut state = progress.state.lock().await;
                 for (channel, last) in gaps {
+                    if channel == "private" {
+                        continue;
+                    }
                     state.missed_through(channel, last.cursor());
                     if let Some(recipient) = last.for_viewer(viewer, lease.staff) {
                         if recipient.visible_in(&game) {
@@ -166,12 +179,18 @@ async fn deliver(
                     scope_ended(web, session, lease, &game, &hidden),
                 )
                 .await?;
+                if channel == "private" {
+                    return Ok(());
+                }
                 progress
                     .state
                     .lock()
                     .await
                     .delivered(channel, delivery.cursor);
             } else {
+                if channel == "private" {
+                    return Ok(());
+                }
                 progress
                     .state
                     .lock()

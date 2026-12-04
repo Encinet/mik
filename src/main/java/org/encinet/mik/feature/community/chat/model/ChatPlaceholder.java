@@ -6,7 +6,7 @@ import java.util.Locale;
 
 /** Semantic descriptions supplied by a transport, never inferred from user text. */
 public enum ChatPlaceholder {
-    AUDIO, CARD, CONTACT, EMOTE, FACE, FILE, HISTORY, IMAGE, LOCATION,
+    AUDIO, CARD, CONTACT, ENCRYPTED_PRIVATE, EMOTE, FACE, FILE, HISTORY, IMAGE, LOCATION,
     MULTIPLE, MUSIC, NOTICE, REPLY, STICKER, VIDEO;
 
     public Message message() {
@@ -14,6 +14,7 @@ public enum ChatPlaceholder {
             case AUDIO -> Message.CHAT_CONTENT_AUDIO;
             case CARD -> Message.CHAT_CONTENT_CARD;
             case CONTACT -> Message.CHAT_CONTENT_CONTACT;
+            case ENCRYPTED_PRIVATE -> Message.CHAT_CONTENT_ENCRYPTED_PRIVATE;
             case EMOTE -> Message.CHAT_CONTENT_EMOTE;
             case FACE -> Message.CHAT_CONTENT_FACE;
             case FILE -> Message.CHAT_CONTENT_FILE;

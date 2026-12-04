@@ -14,28 +14,13 @@ message ChatPublication {
   }
 
   message Post {
-    message Part {
-      message PlayerMention {
-        // Minecraft account name, without the @ prefix.
-        string player_name = 1;
-        // The exact visible label, split into styled runs.
-        repeated ChatTextRun runs = 2;
-      }
-      reserved 2;
-      oneof input {
-        ChatPart resolved = 1;
-        // A candidate recognized by Paper, resolved only for unrestricted public posts.
-        // If not resolved, the label stays ordinary text.
-        PlayerMention player_mention = 3;
-      }
-    }
-
     ChatPlayer author = 1;
     oneof destination {
       ChatDestination.Room room = 2;
       Direct direct = 3;
     }
-    repeated Part parts = 4;
+    reserved 4;
+    ChatBody body = 5; // Already resolved. Publication never scans it again.
   }
 
   string message_id = 1;
@@ -47,10 +32,23 @@ message ChatPublication {
   }
 }
 
+// Adjacent ordinary styled runs form one group. Native components between groups
+// stay in Paper, including their private item hover data.
+message ChatTextGroup { repeated ChatTextRun runs = 1; }
+message ChatResolution {
+  ChatPlayer author = 1;
+  ChatDestination destination = 2;
+  ChatVisibility visibility_limit = 3;
+  bool allow_broadcast = 4;
+  repeated ChatTextGroup groups = 5;
+}
+message ChatResolved { repeated ChatBody groups = 1; }
+
 message ChatCommand {
   oneof operation {
     ChatPublication publish = 1;
     ChatPoll poll = 2;
+    ChatResolution resolve = 3;
   }
 }
 
@@ -58,6 +56,7 @@ message ChatResult {
   oneof value {
     string published_id = 1;
     ChatDeliveries deliveries = 2;
+    ChatResolved resolved = 3;
   }
 }
 

@@ -3,7 +3,6 @@ package org.encinet.mik.feature.community.chat.input;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.event.ClickEvent;
-import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.encinet.mik.feature.community.chat.model.ChatContent;
@@ -13,40 +12,24 @@ import org.encinet.mik.feature.community.chat.model.ChatStyle;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /** Imports the visible Adventure text and the ranges of validated native links. */
 public final class AdventureComponentImporter {
     public ChatContent importComponent(Component component) {
-        return importComponent(component, Map.of(), false);
-    }
-
-    public ChatContent importFinal(Component component, Map<Component, ChatNode> renderedNodes) {
-        return importComponent(component, renderedNodes, true);
-    }
-
-    private ChatContent importComponent(Component component, Map<Component, ChatNode> renderedNodes, boolean verbatim) {
         Collector collector = new Collector();
-        append(component, ResolvedStyle.EMPTY, renderedNodes, collector, verbatim);
+        append(component, ResolvedStyle.EMPTY, collector);
         collector.flushLink();
         return new ChatContent(collector.nodes);
     }
 
-    private void append(Component component, ResolvedStyle inherited,
-                        Map<Component, ChatNode> renderedNodes, Collector collector, boolean verbatim) {
-        ChatNode original = inherited.canReuse() ? renderedNodes.get(component) : null;
-        if (original != null) {
-            collector.flushLink();
-            collector.nodes.add(original);
-            return;
-        }
+    private void append(Component component, ResolvedStyle inherited, Collector collector) {
         ResolvedStyle resolved = inherited.resolve(component);
         String ownText = component instanceof TextComponent text ? text.content()
                 : PlainTextComponentSerializer.plainText().serialize(component.children(List.of()));
         if (!ownText.isEmpty()) {
-            collector.text(new ChatNode.Text(ownText, resolved.style, verbatim || resolved.action != null), resolved.action);
+            collector.text(new ChatNode.Text(ownText, resolved.style, resolved.action != null), resolved.action);
         }
-        component.children().forEach(child -> append(child, resolved, renderedNodes, collector, verbatim));
+        component.children().forEach(child -> append(child, resolved, collector));
     }
 
     // The same parent click event applies to all of its styled children.
@@ -96,13 +79,8 @@ public final class AdventureComponentImporter {
         }
     }
 
-    private record ResolvedStyle(ChatStyle style, Action action, boolean extraStyle) {
-        private static final ResolvedStyle EMPTY = new ResolvedStyle(ChatStyle.EMPTY, null, false);
-
-        boolean canReuse() {
-            return action == null && !extraStyle && (style.equals(ChatStyle.EMPTY)
-                    || style.equals(ChatStyle.EMPTY.withColor(NamedTextColor.WHITE.value())));
-        }
+    private record ResolvedStyle(ChatStyle style, Action action) {
+        private static final ResolvedStyle EMPTY = new ResolvedStyle(ChatStyle.EMPTY, null);
 
         ResolvedStyle resolve(Component component) {
             var color = component.color();
@@ -113,10 +91,7 @@ public final class AdventureComponentImporter {
                     decoration(component, TextDecoration.ITALIC, style.italic()),
                     decoration(component, TextDecoration.UNDERLINED, style.underlined()),
                     decoration(component, TextDecoration.STRIKETHROUGH, style.strikethrough())),
-                    click == null ? action : Action.from(click),
-                    extraStyle || component.hoverEvent() != null || component.font() != null
-                            || component.insertion() != null
-                            || component.decoration(TextDecoration.OBFUSCATED) != TextDecoration.State.NOT_SET);
+                    click == null ? action : Action.from(click));
         }
 
         private static boolean decoration(Component component, TextDecoration decoration, boolean inherited) {

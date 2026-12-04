@@ -15,28 +15,12 @@ final class ChatRepeatActionStore {
 
     private final Map<Key, RepeatAction> actions = new ConcurrentHashMap<>();
 
-    public PendingAction preparePublic(String message) {
-        return prepare(message, ChatChannel.PUBLIC, null, null);
-    }
-
-    public PendingAction prepareStaff(String message) {
-        return prepare(message, ChatChannel.STAFF, null, null);
-    }
-
-    public PendingAction preparePrivate(
-            String message,
-            UUID senderId,
-            UUID targetId
-    ) {
-        return prepare(message, ChatChannel.PRIVATE, senderId, targetId);
-    }
-
-    public void commit(PendingAction pending) {
-        PendingAction checked = java.util.Objects.requireNonNull(pending, "pending");
+    public Key register(String message, ChatChannel channel, UUID senderId, UUID targetId) {
         long now = System.currentTimeMillis();
-        actions.entrySet().removeIf(entry ->
-                entry.getValue().expiredAtMillis() <= now);
-        actions.put(checked.identifier(), checked.action());
+        actions.entrySet().removeIf(entry -> entry.getValue().expiredAtMillis() <= now);
+        Key id = Key.key("mik", "chat/repeat/" + UUID.randomUUID());
+        actions.put(id, new RepeatAction(message, channel, senderId, targetId, now + ACTION_LIFETIME_MILLIS));
+        return id;
     }
 
     public Optional<RepeatAction> resolve(Key identifier) {
@@ -57,26 +41,6 @@ final class ChatRepeatActionStore {
 
     public void clear() {
         actions.clear();
-    }
-
-    private PendingAction prepare(
-            String message,
-            ChatChannel channel,
-            UUID senderId,
-            UUID targetId
-    ) {
-        long now = System.currentTimeMillis();
-        Key identifier = Key.key("mik", "chat/repeat/" + UUID.randomUUID());
-        return new PendingAction(identifier, new RepeatAction(
-                message, channel, senderId, targetId,
-                now + ACTION_LIFETIME_MILLIS));
-    }
-
-    record PendingAction(Key identifier, RepeatAction action) {
-        PendingAction {
-            java.util.Objects.requireNonNull(identifier, "identifier");
-            java.util.Objects.requireNonNull(action, "action");
-        }
     }
 
     record RepeatAction(String message, ChatChannel channel, UUID senderId, UUID targetId, long expiredAtMillis) {

@@ -28,16 +28,6 @@ public final class ChatSettingsMenu {
         private static final Browse INITIAL = new Browse("mentions", 0);
         Browse choose(String next) { return next.equals(group) ? this : new Browse(next, 0); }
     }
-    private final FloatingMenuScreen<Browse> screen = new FloatingMenuScreen<>("chat-settings", this::render);
-
-    public void open(Player player) { screen.open(player, Browse.INITIAL); }
-
-    private MenuScene render(FloatingMenuContext<Browse> context) {
-        var scene = definition(context.player(), context.state(), context::setState, () -> screen.state(context.player()).orElse(null) == context.state(), context::redraw);
-        return scene.toBuilder().content(UiTemplates.withBack(scene.content(),
-                Component.text(languageService.t(context.player(), Message.BACK), NamedTextColor.GREEN))).build();
-    }
-
     public MenuPanel panel(Player player, Runnable redraw) {
         return new MenuPanel() {
             private Browse browse = Browse.INITIAL;

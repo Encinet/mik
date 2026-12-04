@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 final class ChatDelayScheduler {
@@ -23,18 +24,13 @@ final class ChatDelayScheduler {
     private final Plugin plugin;
     private final LanguageService languageService;
     private final ChatSettingsStore settingsStore;
-    private final DelayedMessageSender sender;
-    private final DelayedPreviewSender previewSender;
     private final Map<UUID, List<BukkitTask>> pendingDelayedMessages = new HashMap<>();
     private boolean active;
 
-    public ChatDelayScheduler(Plugin plugin, LanguageService languageService, ChatSettingsStore settingsStore,
-                              DelayedMessageSender sender, DelayedPreviewSender previewSender) {
+    public ChatDelayScheduler(Plugin plugin, LanguageService languageService, ChatSettingsStore settingsStore) {
         this.plugin = plugin;
         this.languageService = languageService;
         this.settingsStore = settingsStore;
-        this.sender = sender;
-        this.previewSender = previewSender;
     }
 
     void enable() { active = true; }
@@ -45,29 +41,22 @@ final class ChatDelayScheduler {
         pendingDelayedMessages.clear();
     }
 
-    boolean queue(Player player, Component body, ChatChannelState state, GameChatService.Scope scope, Consumer<Player> onAccepted) {
-        UUID playerId = player.getUniqueId();
-        ChatDelayOption option = settingsStore.cachedDelay(playerId);
-        if (option.delaySeconds() <= 0) return false;
-        Runnable enqueue = () -> {
-            if (active && current(player, playerId)) schedule(player, playerId, body, state, scope, onAccepted, option);
-        };
-        if (Bukkit.isPrimaryThread()) enqueue.run();
-        else Bukkit.getScheduler().runTask(plugin, enqueue);
-        return true;
-    }
-
-    private void schedule(Player player, UUID playerId, Component body, ChatChannelState state,
-            GameChatService.Scope scope, Consumer<Player> onAccepted, ChatDelayOption option) {
-        BukkitTask[] taskHolder = new BukkitTask[1];
-        taskHolder[0] = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            remove(playerId, taskHolder[0]);
-            if (active && current(player, playerId)) sender.sendDelayedMessage(player, body, state, scope, onAccepted);
+    void submit(Player player, Consumer<BooleanSupplier> preview, Runnable deliver) {
+        if (!active) return;
+        var id = player.getUniqueId();
+        ChatDelayOption option = settingsStore.get(id).delay();
+        if (option.delaySeconds() <= 0) {
+            deliver.run();
+            return;
+        }
+        BukkitTask[] scheduled = new BukkitTask[1];
+        scheduled[0] = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            remove(id, scheduled[0]);
+            if (active && current(player, id)) deliver.run();
         }, option.delaySeconds() * 20L);
-
-        pendingDelayedMessages.computeIfAbsent(playerId, _ -> new ArrayList<>()).add(taskHolder[0]);
+        pendingDelayedMessages.computeIfAbsent(id, _ -> new ArrayList<>()).add(scheduled[0]);
         player.sendActionBar(Component.text(languageService.t(player, Message.CHAT_DELAY_QUEUED, option.id()), NamedTextColor.YELLOW));
-        previewSender.sendDelayedPreview(player, body, state, scope);
+        preview.accept(() -> pendingDelayedMessages.getOrDefault(id, List.of()).contains(scheduled[0]));
     }
 
     int cancel(UUID playerId) {
@@ -92,14 +81,4 @@ final class ChatDelayScheduler {
         return Bukkit.getPlayer(id) == player && player.isOnline();
     }
 
-    @FunctionalInterface
-    public interface DelayedMessageSender {
-        void sendDelayedMessage(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope,
-                                Consumer<Player> onAccepted);
-    }
-
-    @FunctionalInterface
-    public interface DelayedPreviewSender {
-        void sendDelayedPreview(Player sender, Component body, ChatChannelState state, GameChatService.Scope scope);
-    }
 }

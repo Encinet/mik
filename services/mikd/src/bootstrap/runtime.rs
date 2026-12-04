@@ -59,8 +59,8 @@ impl Services {
         qq_moderation: Option<QqModeration>,
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
-        let control = SocketListener::bind(&config.control_socket, config.game_uid)?;
         self.open_core(&config.community, &config.history).await?;
+        let control = SocketListener::bind(&config.control_socket, config.game_uid)?;
 
         let game = Arc::new(GameBridge::new());
         let directory = Arc::new(
@@ -76,7 +76,13 @@ impl Services {
         let access = Arc::new(Access::new(game.clone(), self.community.clone()));
         self.announcements = Some(Arc::new(Announcements::new(&config.announcements)));
 
-        let web = Web::open(config.web_api, config.web_chat, self.chat.as_ref()).await;
+        let web = Web::open(
+            config.web_api,
+            config.web_chat,
+            self.chat.as_ref(),
+            game.clone(),
+        )
+        .await;
         let stop = CancellationToken::new();
         let mut background = self.maintain(&stop);
         self.assistant = start_assistant(config.ai, &game, &stop, &mut background);
@@ -110,16 +116,14 @@ impl Services {
             &stop,
             &mut background,
         );
-        {
-            let music = config.music;
-            let stop = stop.clone();
-            let game_uid = config.game_uid;
-            background.spawn(async move {
-                if let Err(error) = run_music(music, game_uid, &music_slot, stop).await {
-                    eprintln!("mikd music unavailable until restart: {error}");
-                }
-            });
-        }
+        let music_stop = stop.clone();
+        background.spawn(async move {
+            if let Err(error) =
+                run_music(config.music, config.game_uid, &music_slot, music_stop).await
+            {
+                eprintln!("mikd music unavailable until restart: {error}");
+            }
+        });
         if let (Some(config), Some(chat), Some(identity)) =
             (config.social, self.chat.as_ref(), identity)
         {
@@ -151,13 +155,9 @@ impl Services {
             });
         }
 
-        supervise(
-            shutdown,
-            &stop,
-            serve_control(control, paper, consoles, stop.clone()),
-            background,
-        )
-        .await
+        let control = serve_control(control, paper, consoles, stop.clone());
+        super::ready()?;
+        supervise(shutdown, &stop, control, background).await
     }
 
     async fn open_core(&mut self, community: &Path, history: &Path) -> io::Result<()> {

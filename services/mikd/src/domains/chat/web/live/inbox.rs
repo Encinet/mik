@@ -35,6 +35,9 @@ impl Inbox {
     pub(in crate::domains::chat::web) fn push(&self, channel: Channel, event: &Arc<LiveEvent>) {
         if let Ok(mut queues) = self.queues.lock() {
             let queue = queues.channels.entry(channel.name()).or_default();
+            if channel == Channel::Private && queue.events.len() == LIVE_ITEMS {
+                queue.events.pop_front();
+            }
             if queue.last_missed.is_some() || queue.events.len() == LIVE_ITEMS {
                 // One committed event identifies both the watermark and its permission to reveal the channel.
                 queue.events.clear();

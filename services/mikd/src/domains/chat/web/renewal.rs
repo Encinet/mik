@@ -1,17 +1,20 @@
 use super::session::{Grant, Lease, WebChat};
 use crate::domains::{access::Access, chat::now};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{StreamExt, stream};
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use ring::hmac;
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::json;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 const SESSION_CHECK: &str = "https://data.mcmik.top/chat/check";
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebsiteLease {
     player_uuid: String,
     player_name: String,
@@ -21,16 +24,86 @@ struct WebsiteLease {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CheckResponse {
     results: Vec<CheckResult>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CheckResult {
     session_ref: String,
     status: u16,
     lease: Option<WebsiteLease>,
+    mac: Option<String>,
+}
+
+pub(super) fn deserialize_key<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Arc<Zeroizing<[u8; 48]>>, D::Error> {
+    let encoded = <&str>::deserialize(deserializer)?;
+    let mut key = Zeroizing::new([0u8; 48]);
+    if encoded.len() != 64 || URL_SAFE_NO_PAD.decode_slice(encoded, key.as_mut()).is_err() {
+        return Err(D::Error::custom("invalid chat renewal key"));
+    }
+    Ok(Arc::new(key))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaseCheck<'a> {
+    session_ref: &'a str,
+    requested_at: i64,
+    last_activity_at: i64,
+    proof: String,
+}
+
+impl<'a> LeaseCheck<'a> {
+    fn new(session_ref: &'a str, key: &[u8; 48], requested_at: i64, last_activity_at: i64) -> Self {
+        let key = hmac::Key::new(hmac::HMAC_SHA384, key);
+        let message = format!(
+            "mikd/chat/lease-request/v3\0{session_ref}\0{requested_at}\0{last_activity_at}"
+        );
+        let proof = URL_SAFE_NO_PAD.encode(hmac::sign(&key, message.as_bytes()).as_ref());
+        Self {
+            session_ref,
+            requested_at,
+            last_activity_at,
+            proof,
+        }
+    }
+}
+
+impl CheckResult {
+    fn authenticated(&self, check: &LeaseCheck<'_>, key: &[u8; 48]) -> bool {
+        let Some(tag) = self.mac.as_ref().filter(|tag| tag.len() == 64) else {
+            return false;
+        };
+        let mut bytes = [0; 48];
+        if URL_SAFE_NO_PAD.decode_slice(tag, &mut bytes).is_err() {
+            return false;
+        }
+        let proof = &check.proof;
+        let message = match (self.status, &self.lease) {
+            (200, Some(facts)) if facts.checked_at == check.requested_at => format!(
+                "mikd/chat/lease-result/v3\0{proof}\0{status}\0{uuid}\0{auth}\0{at}\0{expires}\0{name}",
+                status = self.status,
+                uuid = facts.player_uuid,
+                auth = facts.authenticated_at,
+                at = facts.checked_at,
+                expires = facts.expires_at,
+                name = facts.player_name
+            ),
+            (401, None) => format!("mikd/chat/lease-result/v3\0{proof}\0{}", self.status),
+            _ => return false,
+        };
+        hmac::verify(
+            &hmac::Key::new(hmac::HMAC_SHA384, key),
+            message.as_bytes(),
+            &bytes,
+        )
+        .is_ok()
+    }
 }
 
 impl WebsiteLease {
@@ -149,14 +222,16 @@ impl WebChat {
         access: &Access,
         batch: &[(Arc<Lease>, i64)],
     ) {
+        let requested_at = now();
         let checks: Vec<_> = batch
             .iter()
             .map(|(lease, activity)| {
-                json!({
-                    "sessionRef": lease.grant.session_ref,
-                    "renewalToken": lease.grant.renewal_token,
-                    "lastActivityAt": activity
-                })
+                LeaseCheck::new(
+                    &lease.grant.session_ref,
+                    &lease.grant.renewal_key,
+                    requested_at,
+                    *activity,
+                )
             })
             .collect();
         let body = json!({"checks": checks});
@@ -198,15 +273,14 @@ impl WebChat {
         {
             return;
         }
-        let renewals = batch.iter().filter_map(|(lease, _)| {
+        let renewals = batch.iter().zip(&checks).filter_map(|((lease, _), check)| {
             let grant = &lease.grant;
             let result = results.remove(&grant.session_ref)?;
+            if !result.authenticated(check, &grant.renewal_key) {
+                return None;
+            }
             match result.status {
                 200 => Some(self.apply_check(access, grant, result.lease?)),
-                403 => {
-                    self.reject_renewal_proof(grant);
-                    None
-                }
                 401 => {
                     self.revoke(vec![grant.session_ref.clone()]);
                     None
@@ -245,6 +319,47 @@ impl WebChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_macs_match_the_worker_and_bind_the_exact_request_and_result() {
+        let mut key = [0; 48];
+        URL_SAFE_NO_PAD
+            .decode_slice(
+                "c8eEB7qDY_aKXBaWj3iMSP7Ef5ej266Fb3_B6956GxbIhwp2XbsslcRd35q3eTSq",
+                &mut key,
+            )
+            .unwrap();
+        let at = 1_800_000_000_000;
+        let login = "A".repeat(43);
+        let check = LeaseCheck::new(&login, &key, at, at - 9);
+        assert_eq!(
+            check.proof,
+            "KBJCKMyuxdTPPnpVx-gOMjCgwFnoiK4RRbUOeNxtXDG42igsAVr4BOlsMPCltEKo"
+        );
+        let revoked = CheckResult {
+            session_ref: login.clone(),
+            status: 401,
+            lease: None,
+            mac: Some("utZ8-oa8XFtZWdHLgaNWZVPcAwRA2i7z-Exp3umPAsePofPlc35rVcllBZhHSlot".into()),
+        };
+        assert!(revoked.authenticated(&check, &key));
+        let mut renewed = CheckResult {
+            session_ref: login.clone(),
+            status: 200,
+            lease: Some(WebsiteLease {
+                player_uuid: "00000000-0000-4000-a000-000000000001".into(),
+                player_name: "玩家🎵".into(),
+                authenticated_at: at - 100_000,
+                checked_at: at,
+                expires_at: at + 60_000,
+            }),
+            mac: Some("dihxkVqjtgxqD2EImEFwi6kJxcLkAHndXaXhGbLhHtjd3LKzCv1Vmn9SSybuLbzh".into()),
+        };
+        assert!(renewed.authenticated(&check, &key));
+        assert!(!renewed.authenticated(&LeaseCheck::new(&login, &key, at, 0), &key));
+        renewed.lease.as_mut().unwrap().expires_at += 1;
+        assert!(!renewed.authenticated(&check, &key));
+    }
 
     #[test]
     fn retry_backoff_is_scoped_to_the_checked_lease() {

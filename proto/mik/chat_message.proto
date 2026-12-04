@@ -9,6 +9,14 @@ message ChatEvent {
   ChatRecord record = 2;
   // Absent means no additional restriction. Present but empty means nobody.
   ChatVisibility visibility = 3;
+  // Only for a web private message explicitly released to these Paper logins.
+  ChatGameSessions game_sessions = 4;
+}
+
+// Empty means this participant had no eligible game session at consent.
+message ChatGameSessions {
+  string sender = 1;
+  string target = 2;
 }
 
 message ChatVisibility { repeated string player_ids = 1; }
@@ -95,6 +103,7 @@ message ChatReference {
   message Link {
     string uri = 1;
     bool automatic = 2;
+    string resource = 3; // Site style for automatic links, empty for generic or older records.
   }
   message Audience {} // Mention all eligible readers of this conversation.
   // A single reference owns the entire label, even when it has mixed styles.
@@ -125,6 +134,7 @@ message ChatDescription {
     REPLY = 14;
     STICKER = 15;
     VIDEO = 16;
+    ENCRYPTED_PRIVATE = 17;
   }
   oneof label {
     Kind kind = 1;  // A display category that targets can localize.

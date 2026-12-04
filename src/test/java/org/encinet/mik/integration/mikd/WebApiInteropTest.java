@@ -18,8 +18,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -91,7 +89,7 @@ class WebApiInteropTest {
         var ban = new BanRecord(1, uuid, "Player", "player", display, "Admin", joined, joined, null, null, BanRecord.Origin.MIK);
         var game = new GameQueries(null, () -> List.of(ban),
                 (_, expected) -> new GameAccountFacts(localCustodian.get(), 1234, liveReference.get().equals(expected)),
-                (_, name) -> { allowedName.set(name); return !banned.get(); }, null, (_, _) -> null);
+                (_, name) -> { allowedName.set(name); return !banned.get(); }, null, (_, _) -> null, null);
         try (var backend = MikdTestBackend.webApi(directory);
              var client = HttpClient.newHttpClient();
              var _ = new GameQueryWorker("test-account-queries", backend.requests()::accountQuery, game::execute);
@@ -167,14 +165,22 @@ class WebApiInteropTest {
             liveReference.set(UUID.randomUUID().toString());
             assertTrue(request(client, origin, "GET", challenge, null).body().contains("\"not_found\""));
 
+            for (String route : List.of("admit", "binding", "authorize", "revoke")) {
+                var bare = HttpRequest.newBuilder(origin.resolve("/api/chat/" + route));
+                for (var builder : List.of(bare.copy(), bare.copy().header("Authorization", "Bearer " + "A".repeat(43)),
+                        bare.copy().header("Authorization", "Bearer " + MikdTestBackend.CHAT_CONTROL_TOKEN)
+                                .header("Authorization", "Bearer " + MikdTestBackend.CHAT_CONTROL_TOKEN))) {
+                    var response = client.send(builder.POST(HttpRequest.BodyPublishers.ofString("invalid")).build(),
+                            HttpResponse.BodyHandlers.discarding());
+                    assertEquals(401, response.statusCode(), route);
+                }
+            }
+
             long now = System.currentTimeMillis();
-            String key = Base64.getUrlEncoder().withoutPadding().encodeToString(HexFormat.of().parseHex(
-                    "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
-                    + "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"));
             String grant = """
                     {"playerUuid":"%s","playerName":"Player","connectionId":"%s","sessionRef":"%s",
-                     "renewalToken":"%s","clientPublicKey":"%s","authenticatedAt":%d,"checkedAt":%d,"expiresAt":%d}
-                    """.formatted(uuid, "A".repeat(32), "a".repeat(43), "b".repeat(43), key, now, now, now + 60_000);
+                     "renewalKey":"%s","channelBinding":"%s","authenticatedAt":%d,"checkedAt":%d,"expiresAt":%d}
+                    """.formatted(uuid, "A".repeat(43), "a".repeat(42) + "A", "b".repeat(64), "c".repeat(64), now, now, now + 60_000);
             assertEquals(503, request(client, origin, "POST", "/api/chat/authorize",
                     grant.replace(Long.toString(now + 60_000), Long.toString(now - 1))).statusCode());
             var authorize = request(client, origin, "POST", "/api/chat/authorize", grant);
@@ -182,7 +188,7 @@ class WebApiInteropTest {
             assertTrue(authorize.body().contains("connection_unavailable"));
             assertEquals(415, request(client, origin, "POST", "/api/chat/authorize", null).statusCode());
             assertEquals(413, request(client, origin, "POST", "/api/chat/authorize", " ".repeat(16_385)).statusCode());
-            var revoke = request(client, origin, "POST", "/api/chat/revoke", "{\"sessionRefs\":[\"" + "a".repeat(43) + "\"]}");
+            var revoke = request(client, origin, "POST", "/api/chat/revoke", "{\"sessionRefs\":[\"" + "a".repeat(42) + "A" + "\"]}");
             assertEquals(200, revoke.statusCode());
             assertTrue(JsonParser.parseString(revoke.body()).getAsJsonObject().get("ok").getAsBoolean());
             assertEquals(422, request(client, origin, "POST", "/api/chat/revoke", "{\"sessionRefs\":[123]}").statusCode());
@@ -191,6 +197,7 @@ class WebApiInteropTest {
 
     private static HttpResponse<String> request(HttpClient client, URI origin, String method, String path, String body) throws Exception {
         var request = HttpRequest.newBuilder(origin.resolve(path)).timeout(Duration.ofSeconds(5));
+        if (path.startsWith("/api/chat/")) request.header("Authorization", "Bearer " + MikdTestBackend.CHAT_CONTROL_TOKEN);
         if (body != null) request.header("Content-Type", "application/json");
         return client.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());

@@ -8,7 +8,7 @@ MIK 由 Paper 插件与 Linux 上的 `mikd` 组成。本页说明代码归属和
 
 | 领域 | `mikd` | Paper 或网站 |
 | --- | --- | --- |
-| [聊天与社交](chat.md) | 接纳共享消息、受众、持久化与分发；网页聊天会话、QQ 和 Matrix | Paper 拥有服内解析、受众、投递和呈现；网页负责界面与本机缓存 |
+| [聊天与社交](chat.md) | 解析自动链接和跨端提及，接纳、保存并分发共享消息，管理网页、QQ 和 Matrix 会话 | Paper 管理频道权限、物品、游戏受众、投递与提醒，断线时维持服内发言。网页负责界面与本机缓存 |
 | [账号与身份](account-security.md) | 外部绑定、成员证据与网页登录确认 | Paper 保管游戏密码并执行准入；MikData 管理网站账号、Passkey 与会话 |
 | [社区治理](governance.md) | 规则、名册、任期、投票与待交付权限 | Paper 上报游戏事实，执行并确认 LuckPerms 变更 |
 | [公告](announcements.md) | 最近更新日志与 HTTP 读取 | Paper 主菜单预览和日志浏览 |
@@ -18,11 +18,11 @@ MIK 由 Paper 插件与 Linux 上的 `mikd` 组成。本页说明代码归属和
 
 共享契约在 [`proto/mik/`](../proto/mik/)，Java 和 Rust 从同一份定义生成类型。Paper 的 [`integration/mikd/`](../src/main/java/org/encinet/mik/integration/mikd/) 适配异步协议，功能通过自己的能力接口使用它。
 
-- **IPC：** Linux Unix socket，连接时检验内核对端凭据。控制通道使用 v1 握手，角色和帧格式见 [transport.proto](../proto/mik/transport.proto)。状态及公开投影使用基础能力；助手、聊天消息（`chat-messages.v1`）、网页登录回执和治理交付各自协商业务能力。不匹配时拒绝对应业务，不回退到旧写入语义；状态与未受影响的操作仍可用。游戏状态、聊天上行和聊天下行各用独立通道；账号核验不与玩家资料和 AI 工具查询排队。音乐目录、媒体租约与歌词共用独立的 Paper 音乐 socket；主机管理使用另一条仅管理员可访问的 socket，按操作分配并发额度。UID 校验隔离进程，同一 JVM 中的插件共享游戏进程身份。
+- **IPC：** Linux Unix socket，连接时检验内核对端凭据。控制通道使用 v1 握手，角色和帧格式见 [transport.proto](../proto/mik/transport.proto)。状态及公开投影使用基础能力；助手、聊天消息（`chat-messages.v3`）、网页登录回执和治理交付各自协商业务能力。不匹配时拒绝对应业务，不回退到旧写入语义；状态与未受影响的操作仍可用。游戏状态、聊天上行和聊天下行各用独立通道；账号核验不与玩家资料和 AI 工具查询排队。音乐目录、媒体租约与歌词共用独立的 Paper 音乐 socket；主机管理使用另一条仅管理员可访问的 socket，按操作分配并发额度。UID 校验隔离进程，同一 JVM 中的插件共享游戏进程身份。
 - **主机运维：** `mikd admin` 按文件权限和对端 UID 连接本机管理 socket。终端界面与脚本共用管理客户端，领域服务执行写入。标准部署通过 systemd 启停 `mikd.service` 并查询其 journal，服务器控制台由插件通过 IPC 提供。操作见[部署手册](../deploy/mikd/README.md#本机运维)。
 - **请求与重连：** Paper 通道使用有界队列和超时，断线退避重连；快照积压时以最新值替换未发送版本，不重放已发送的写入。超时不代表事务未提交；有持久回执的操作按请求标识确认结果。不要用增加无界队列掩盖下游积压。
 - **游戏状态：** Paper 每十个游戏刻在主线程采样。从同一份本地名单投影公开名单和带游戏可见范围的聊天名单，经 `PAPER_STATE` 与公开指标一起上报。Web API 和 Social 读公开名单，聊天读内部名单。首次发送完整名单，同连接只重发变动的名单。断线后后台立即使对应游戏投影失效；没有收到新采样时，公开状态保留五秒，聊天名单保留三秒。公开状态不用于授权，封禁、凭据与账号策略仍按需查询。
-- **存储：** 每份数据只有一个运行时写入方；启动只接受当前格式，不自动转换旧数据。
+- **存储** 每份数据由一个运行时写入方持有。mikd 在开放监听前校验社区与聊天数据库的格式。当前版本见[部署说明](../deploy/mikd/README.md#更新)。
 
 ### mikd 内部
 
@@ -32,7 +32,7 @@ MIK 由 Paper 插件与 Linux 上的 `mikd` 组成。本页说明代码归属和
 | [`bootstrap/`](../services/mikd/src/bootstrap/) | 参数解析、服务装配、监听器与后台任务调度。Paper IPC 主监听器失败会停止服务。可选的 Web 监听、AI 和音乐初始化失败不会关闭核心 IPC；私有 HTTP API 不可用时，其依赖的网页聊天监听也停用。社交连接失败不关闭 Paper 和 Web 接口。停机先回收监听和后台任务，再关闭领域存储。 |
 | [`console/`](../services/mikd/src/console/) | 注册控制台，按提供方与会话派发命令和日志查询，校验回执。 |
 | [`domains/`](../services/mikd/src/domains/) | 各领域拥有自己的规则、数据与应用操作。`community/identity/` 处理绑定与资格；Social 只提供平台成员证据和平台交互。`access.rs` 处理网页登录确认，并组合社区角色与 Paper 账号事实。 |
-| [`domains/chat/`](../services/mikd/src/domains/chat/) | `service/` 接纳不同入口的提交，统一应用可见上限、解析待确定的身份并写入历史；`presence.rs` 持有游戏名单投影，`web/` 持有网页会话及其只读在线名单。纸端 IPC 和社交适配消费已保存的记录，不接管历史。 |
+| [`domains/chat/`](../services/mikd/src/domains/chat/) | `service/` 接纳各端发言，应用可见上限，解析链接和提及，保存公共及管理历史并实时分发。`presence.rs` 持有游戏名单投影，`web/` 持有网页会话及在线名单。 |
 | [`domains/social/`](../services/mikd/src/domains/social/) | 共享聊天路由与命令；`platform/qq/` 和 `platform/matrix/` 各自维护配置、客户端与消息呈现。第三方内容审查及供应商适配归 `platform/qq/moderation/`。 |
 | [`domains/ai/`](../services/mikd/src/domains/ai/) | 玩家助手的回合、模型审查、工具和公开知识。内部模块及其与 Paper、社交平台的边界见 [AI 助手内部](#ai-助手内部)。 |
 | [`transport/`](../services/mikd/src/transport/) | `socket.rs` 共用监听与对端校验；`control/` 保管插件控制通道的握手、请求分发、会话状态与测试；`music.rs`、`admin.rs` 各管理自己的 socket 协议。业务服务由 `bootstrap` 注入。 |
@@ -145,12 +145,12 @@ flowchart TD
 | 功能包 | 职责 |
 | --- | --- |
 | `ai/` | 游戏 `/ai`、私有回复和授权后的只读游戏查询；见 [AI 助手内部](#ai-助手内部) |
-| `chat/` | 服内频道、即时发言、富文本、物品与玩家提醒；异步上报及接收后台下发，见[聊天与社交](chat.md) |
+| `chat/` | 服内频道、游戏格式、物品与提醒，接入后台解析、发布和下行投递，见[聊天与社交](chat.md) |
 | `communication/` | [公告](announcements.md)的游戏内预览与阅读，从 `mikd` 读取日志 |
 | `governance/` | 治理菜单、游戏事实采集和 LuckPerms 交付；成员资格、任期与投票由 `mikd` 所有，见[社区治理](governance.md) |
 | `identity/` | 绑定命令、验证码提示和绑定列表，仅调用 `mikd` |
 
-`ChatModule` 装配 Paper 即时聊天，`CommunityFeatures` 连接名单投影和 IPC 桥。`GameChatDirectory` 持有名单及可见性规则，`GameChatSessions` 提供本地输入能力、物品及呈现快照，`GameChatService` 确定实际收件人和共享去向。`render/` 不读取 Bukkit 状态；`bridge/` 转换名单、消息和投递条件。游戏侧不依赖桥接实现或 Protobuf。涉及跨端投递与断连的行为见[聊天文档](chat.md)。
+`ChatModule` 装配 Paper 即时聊天，`CommunityFeatures` 连接名单投影和 IPC 桥。`GameChatDirectory` 持有名单及可见性规则，`GameChatInput` 读取发言引用的物品栏位，`GameChatPresentation` 采集名牌和语言，`GameChatService` 按聊天连接选路，复核收件人和共享范围。`render/` 不读取 Bukkit 状态；`bridge/` 转换名单、消息和投递条件。游戏侧不依赖桥接实现或 Protobuf。涉及跨端投递与断连的行为见[聊天文档](chat.md)。
 
 Paper 治理功能的 `command/` 管理命令和菜单，`membership/` 保管游戏侧活动采集和成员视图，`delivery/` 执行并确认后台下发的变更。它们通过 `gateway/` 访问 `mikd`。
 

@@ -19,6 +19,15 @@ use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 pub(super) fn router(api: Arc<WebApi>) -> Router {
+    let chat_routes = Router::new()
+        .route("/api/chat/admit", post(chat::admit))
+        .route("/api/chat/binding", post(chat::binding))
+        .route("/api/chat/authorize", post(chat::authorize))
+        .route("/api/chat/revoke", post(chat::revoke))
+        .route_layer(axum::middleware::from_fn_with_state(
+            api.clone(),
+            chat::authenticate,
+        ));
     Router::new()
         .route("/api/players", get(players).head(method_not_allowed))
         .route(
@@ -35,8 +44,7 @@ pub(super) fn router(api: Arc<WebApi>) -> Router {
             get(account).head(method_not_allowed),
         )
         .route("/api/auth/challenges/{code}", axum::routing::any(challenge))
-        .route("/api/chat/authorize", post(chat::authorize))
-        .route("/api/chat/revoke", post(chat::revoke))
+        .merge(chat_routes)
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found") })
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(api)

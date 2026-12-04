@@ -1,5 +1,6 @@
 mod native;
 mod paper;
+mod private;
 #[cfg(test)]
 mod tests;
 mod web_post;
@@ -68,6 +69,7 @@ pub(crate) struct ChatService {
     game: GamePresence,
     community: Option<Arc<CommunityStore>>,
     web_allowance: Mutex<SendAllowance>,
+    private_deliveries: Mutex<private::PrivateDeliveries>,
     shutdown: CancellationToken,
 }
 
@@ -107,6 +109,7 @@ impl ChatService {
             game: GamePresence::new(),
             community,
             web_allowance: Mutex::default(),
+            private_deliveries: Mutex::default(),
             shutdown,
             worker: Mutex::new(Some(AbortOnDropHandle::new(worker))),
         }

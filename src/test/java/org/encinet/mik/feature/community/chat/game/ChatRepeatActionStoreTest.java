@@ -20,13 +20,12 @@ class ChatRepeatActionStoreTest {
     @Test
     void resolvesARepeatActionByItsCustomClickIdentifier() {
         ChatRepeatActionStore store = new ChatRepeatActionStore();
-        ChatRepeatActionStore.PendingAction pending = store.preparePublic("same");
-        store.commit(pending);
-        ChatRepeatActionStore.RepeatAction action = store.resolve(pending.identifier()).orElseThrow();
+        Key pending = store.register("same", ChatChannel.PUBLIC, ALICE, null);
+        ChatRepeatActionStore.RepeatAction action = store.resolve(pending).orElseThrow();
 
         assertEquals("same", action.message());
         assertEquals(ChatChannel.PUBLIC, action.channel());
-        assertFalse(store.resolve(Key.key("other", pending.identifier().value())).isPresent());
+        assertFalse(store.resolve(Key.key("other", pending.value())).isPresent());
         assertTrue(store.resolve(Key.key("mik", "menu/" + UUID.randomUUID())).isEmpty());
         assertTrue(store.resolve(Key.key("mik", "chat/repeat/not-a-uuid")).isEmpty());
         assertTrue(store.resolve(Key.key("mik", "chat/repeat/" + UUID.randomUUID())).isEmpty());
@@ -35,9 +34,8 @@ class ChatRepeatActionStoreTest {
     @Test
     void allowsOnlyTheOriginalPrivateConversationParticipantsToRepeat() {
         ChatRepeatActionStore store = new ChatRepeatActionStore();
-        ChatRepeatActionStore.PendingAction pending = store.preparePrivate("same", ALICE, BOB);
-        store.commit(pending);
-        ChatRepeatActionStore.RepeatAction action = store.resolve(pending.identifier()).orElseThrow();
+        Key pending = store.register("same", ChatChannel.PRIVATE, ALICE, BOB);
+        ChatRepeatActionStore.RepeatAction action = store.resolve(pending).orElseThrow();
 
         assertEquals(BOB, action.privateTargetFor(ALICE));
         assertEquals(ALICE, action.privateTargetFor(BOB));
@@ -47,39 +45,21 @@ class ChatRepeatActionStoreTest {
     @Test
     void forgetRemovesPrivateActionsForAPlayer() {
         ChatRepeatActionStore store = new ChatRepeatActionStore();
-        ChatRepeatActionStore.PendingAction privateAction = store.preparePrivate("same", ALICE, BOB);
-        ChatRepeatActionStore.PendingAction publicAction = store.preparePublic("same");
-        store.commit(privateAction);
-        store.commit(publicAction);
+        Key privateAction = store.register("same", ChatChannel.PRIVATE, ALICE, BOB);
+        Key publicAction = store.register("same", ChatChannel.PUBLIC, ALICE, null);
 
         store.forgetPrivateActions(ALICE);
 
-        assertTrue(store.resolve(privateAction.identifier()).isEmpty());
-        assertTrue(store.resolve(publicAction.identifier()).isPresent());
+        assertTrue(store.resolve(privateAction).isEmpty());
+        assertTrue(store.resolve(publicAction).isPresent());
     }
 
     @Test
-    void preparedActionIsInvisibleUntilCommitted() {
-        ChatRepeatActionStore store = new ChatRepeatActionStore();
-        ChatRepeatActionStore.PendingAction pending = store.preparePublic("same");
-
-        assertTrue(store.resolve(pending.identifier()).isEmpty());
-        store.commit(pending);
-        assertTrue(store.resolve(pending.identifier()).isPresent());
-    }
-
-    @Test
-    void expiredAndClearedActionsCannotBeUsed() {
-        ChatRepeatActionStore store = new ChatRepeatActionStore();
-        var expired = new ChatRepeatActionStore.PendingAction(Key.key("mik", "chat/repeat/" + UUID.randomUUID()),
-                new ChatRepeatActionStore.RepeatAction("old", ChatChannel.PUBLIC, null, null, 0));
-        store.commit(expired);
-        assertTrue(store.resolve(expired.identifier()).isEmpty());
-
-        var pending = store.prepareStaff("staff");
-        store.commit(pending);
-        assertEquals(ChatChannel.STAFF, store.resolve(pending.identifier()).orElseThrow().channel());
+    void clearRemovesSharedActions() {
+        var store = new ChatRepeatActionStore();
+        var id = store.register("staff", ChatChannel.STAFF, ALICE, null);
+        assertEquals(ChatChannel.STAFF, store.resolve(id).orElseThrow().channel());
         store.clear();
-        assertTrue(store.resolve(pending.identifier()).isEmpty());
+        assertTrue(store.resolve(id).isEmpty());
     }
 }

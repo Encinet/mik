@@ -13,8 +13,8 @@ PROTO_DIR = ROOT / "proto"
 @cache
 def protoc_command():
     version = subprocess.check_output(["protoc", "--version"], text=True).strip()
-    if version != "libprotoc 36.1":
-        raise SystemExit(f"protoc 36.1 required, found {version}")
+    if version != "libprotoc 36.2":
+        raise SystemExit(f"protoc 36.2 required, found {version}")
     return "protoc", "-I", str(PROTO_DIR)
 
 

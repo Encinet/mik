@@ -5,7 +5,7 @@ use super::{
 use crate::domains::chat::{
     HistoryError, HistoryStore,
     history::{Audience, LiveAnchor, PAGE_BYTES, PostedReceipt, SyncPage, SyncRequest},
-    model::{Channel, Destination, destination, player_snapshot},
+    model::{Channel, player_snapshot},
     presence::GameView,
     service::{SendError, WebPost},
 };
@@ -36,7 +36,6 @@ struct Request<'a> {
 #[serde(deny_unknown_fields)]
 struct Positions<'a> {
     public: Option<&'a str>,
-    private: Option<&'a str>,
     staff: Option<&'a str>,
 }
 
@@ -130,7 +129,6 @@ pub(super) async fn request(
             let mut pages = Vec::new();
             for (channel, since) in [
                 ("public", batch.positions.public),
-                ("private", batch.positions.private),
                 ("staff", batch.positions.staff),
             ] {
                 if let Some(since) = since {
@@ -185,10 +183,11 @@ async fn submit(
     let channel = match (request.channel, request.target_uuid) {
         ("public", None) => Channel::Public,
         ("staff", None) => Channel::Staff,
-        ("private", Some(target)) if Uuid::parse_str(target).is_ok() => Channel::Private,
+        ("private", _) => return error(id, "private_required"),
         _ => return error(id, "invalid_request"),
     };
     let post = WebPost {
+        game_sessions: None,
         sender: ChatPlayer {
             id: lease.grant.player_uuid.clone(),
             name: lease.grant.player_name.clone(),
@@ -199,11 +198,16 @@ async fn submit(
         text: request.text.as_deref().unwrap_or_default(),
         request_id: id,
     };
-    match web.chat.publish_web(post, authorized).await {
+    posted(id, web.chat.publish_web(post, authorized).await)
+}
+
+pub(super) fn posted(id: &str, result: Result<String, SendError>) -> Value {
+    match result {
         Ok(message_id) => json!({"type":"accepted", "requestId":id, "messageId":message_id}),
         Err(SendError::Invalid) => error(id, "invalid_message"),
         Err(SendError::StaffRequired) => error(id, "staff_required"),
         Err(SendError::RecipientUnavailable) => error(id, "recipient_unavailable"),
+        Err(SendError::EncryptionRequired) => error(id, "private_required"),
         Err(SendError::RateLimited) => error(id, "rate_limited"),
         Err(SendError::Commit(HistoryError::AuthorizationExpired)) => {
             error(id, "authorization_expired")
@@ -219,7 +223,7 @@ pub(super) fn error(id: &str, code: &str) -> Value {
 
 async fn history(web: &WebChat, lease: &Lease, request: &Request<'_>) -> Reply {
     let id = request.id;
-    if request.text.is_some() {
+    if request.text.is_some() || request.target_uuid.is_some() {
         return Reply::Ordinary(error(id, "invalid_request"));
     }
     let Some(hidden) = web.chat.hidden_from(&lease.grant.player_uuid) else {
@@ -251,7 +255,6 @@ async fn history_response(
     }
     let channel = match request.channel {
         "public" => Channel::Public,
-        "private" => Channel::Private,
         "staff" if lease.staff => Channel::Staff,
         "staff" => {
             return Ok(Reply::Ordinary(error(request.id, "staff_required")));
@@ -264,7 +267,6 @@ async fn history_response(
                 viewer: viewer.clone(),
                 staff: lease.staff,
                 channel,
-                target: request.target_uuid.map(str::to_owned),
             },
             since: request.since.map(str::to_owned),
             continuation: request.page.map(str::to_owned),
@@ -288,7 +290,6 @@ fn render_history(
     });
     let mut messages = Vec::new();
     let mut compressible = true;
-    let mut private_peer = None;
     let mut bytes = 2;
     let mut before = None;
     let mut more = page.has_more;
@@ -319,14 +320,6 @@ fn render_history(
             }
             // Only records actually present in this frame share a compression context.
             compressible &= !row.restricted;
-            if let Destination::Private { author, recipient } = destination(&row.record)? {
-                let peer = if author.id == viewer {
-                    &recipient.id
-                } else {
-                    &author.id
-                };
-                compressible &= private_peer.get_or_insert(peer) == &peer;
-            }
             bytes += size;
             messages.push(message);
         }
@@ -335,8 +328,7 @@ fn render_history(
     if more && let Some(before) = before {
         response["nextPage"] = Value::String(page.continuation(before)?);
     }
-    let channel_scope = request.target_uuid.is_none().then_some(channel.name());
-    let fresh = request.page.is_none() && channel_scope.is_some();
+    let fresh = request.page.is_none();
     let unchanged = request
         .since
         .filter(|_| page.from_checkpoint && !more && messages.is_empty());
@@ -367,7 +359,7 @@ fn render_history(
         compressible,
         hidden,
         anchor,
-        channel: channel_scope,
+        channel: Some(channel.name()),
         continuation: request.page.map(str::to_owned),
     })
 }
@@ -393,7 +385,8 @@ pub(super) struct Presence {
 pub(super) struct PresencePlayer {
     pub(super) player_uuid: String,
     name: String,
-    game: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_session: Option<String>,
     web_connections: u32,
 }
 
@@ -417,7 +410,7 @@ pub(super) fn presence(game: Option<&GameView>, web: &[ChatWebPeer], lease: &Lea
         presence.players.push(PresencePlayer {
             player_uuid: peer.player.id.clone(),
             name: peer.player.name.clone(),
-            game: peer.game,
+            game_session: peer.game_session.map(str::to_owned),
             web_connections: peer.connections,
         });
         if lease.staff && peer.staff {

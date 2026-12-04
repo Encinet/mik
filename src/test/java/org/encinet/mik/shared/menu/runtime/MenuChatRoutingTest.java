@@ -50,7 +50,7 @@ class MenuChatRoutingTest {
             var event = new AsyncChatEvent(true, player, new HashSet<>(Set.of(Audience.empty())), ChatRenderer.defaultRenderer(),
                     Component.text("already processed elsewhere"), Component.text(raw), SignedMessage.system(raw, Component.text(raw)));
             try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
-                executor.submit(() -> { chat.game().onChatRoute(event); chat.game().onChatCommit(event); }).get();
+                executor.submit(() -> chat.game().onChatRoute(event)).get();
             }
             assertTrue(event.isCancelled());
             assertTrue(received.isEmpty(), "async ingress cannot update a Bukkit menu directly");

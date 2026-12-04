@@ -5,11 +5,13 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.encinet.mik.feature.community.chat.model.ChatContent;
+import org.encinet.mik.feature.community.chat.model.ChatMentions;
 import org.encinet.mik.feature.community.chat.model.ChatNode;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AdventureComponentImporterTest {
@@ -41,5 +43,19 @@ class AdventureComponentImporterTest {
 
         assertFalse(content.nodes().getFirst() instanceof ChatNode.Reference);
         assertEquals("command", content.plainText());
+    }
+
+    @Test
+    void nativeAnchorKeepsItsLabelAndStyles() {
+        var nativeAnchor = Component.text("@").append(Component.text("Alice").decorate(TextDecoration.BOLD))
+                .clickEvent(ClickEvent.openUrl("https://minecraft.wiki/w/Diamond"));
+        var content = importer.importComponent(nativeAnchor);
+        var reference = assertInstanceOf(ChatNode.Reference.class, content.nodes().getFirst());
+        var link = assertInstanceOf(ChatNode.Reference.Link.class, reference.target());
+        assertEquals("@Alice", reference.visibleText());
+        assertEquals(2, reference.runs().size());
+        assertTrue(reference.runs().getLast().style().bold());
+        assertFalse(link.automatic());
+        assertTrue(ChatMentions.fromContent(content).players().isEmpty());
     }
 }

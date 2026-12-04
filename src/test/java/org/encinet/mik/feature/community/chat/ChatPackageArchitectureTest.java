@@ -22,19 +22,16 @@ class ChatPackageArchitectureTest {
     // Include fully qualified uses as well as imports, so a qualified type cannot bypass a boundary.
     private static final Pattern REFERENCE = Pattern.compile(
             "\\b(?:org\\.encinet\\.mik|org\\.bukkit|io\\.papermc|net\\.kyori|io\\.netty|java\\.net\\.http|com\\.google\\.protobuf)\\.[\\w.*]+");
-    private static final Set<String> CORE = Set.of("model", "link", "mention", "parse");
+    private static final Set<String> CORE = Set.of("model");
     private static final Map<String, Set<String>> DEPENDENCIES = Map.ofEntries(
             Map.entry("", Set.of("game", "settings")),
-            Map.entry("input", Set.of("link", "model")),
-            Map.entry("link", Set.of("model")),
-            Map.entry("mention", Set.of()),
-            Map.entry("model", Set.of("mention")),
-            Map.entry("parse", Set.of("link", "model", "mention")),
+            Map.entry("input", Set.of("model")),
+            Map.entry("model", Set.of()),
             Map.entry("bridge", Set.of("game", "model")),
             Map.entry("settings", Set.of()),
             Map.entry("menu", Set.of("settings")),
-            Map.entry("render", Set.of("link", "model")),
-            Map.entry("game", Set.of("model", "mention", "parse", "settings", "menu", "render", "input")));
+            Map.entry("render", Set.of("model")),
+            Map.entry("game", Set.of("model", "settings", "menu", "render", "input")));
 
     private static List<String> references(Path path) throws IOException {
         return REFERENCE.matcher(Files.readString(path)).results().map(match -> match.group()).toList();
@@ -112,7 +109,6 @@ class ChatPackageArchitectureTest {
                 for (Path path : paths.filter(value -> value.toString().endsWith(".java")).toList()) {
                     for (String name : references(path)) {
                         assertFalse(adapterPackages.stream().anyMatch(name::startsWith), path + ": " + name);
-                        if (directory.equals("parse")) assertFalse(name.startsWith("net.kyori."), path + ": " + name);
                         if (name.startsWith(PREFIX)) assertTrue(CORE.contains(owner(name)), path + ": " + name);
                     }
                 }

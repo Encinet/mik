@@ -10,10 +10,8 @@ import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
 import java.net.URI;
-import java.util.function.BiConsumer;
 import java.util.function.Function;
 import org.encinet.mik.feature.player.profile.PlayerNameRenderer;
-import org.encinet.mik.feature.community.chat.link.ChatResourceLinks;
 import org.encinet.mik.feature.community.chat.model.ChatContent;
 import org.encinet.mik.feature.community.chat.model.ChatItemSnapshot;
 import org.encinet.mik.feature.community.chat.model.ChatNode;
@@ -26,15 +24,9 @@ public final class MinecraftChatContentRenderer {
     private static final ChatStyle BROADCAST_MENTION = new ChatStyle(0xFFAA00, null, true, false, false, false);
 
     public Component render(ChatContent content, Context context) {
-        return render(content, context, (_, _) -> {});
-    }
-
-    public Component render(ChatContent content, Context context, BiConsumer<Component, ChatNode> renderedNodes) {
         TextComponent.Builder result = Component.text();
         for (ChatNode node : content.nodes()) {
-            Component rendered = render(node, context);
-            renderedNodes.accept(rendered, node);
-            result.append(rendered);
+            result.append(render(node, context));
         }
         return result.build().colorIfAbsent(NamedTextColor.WHITE);
     }
@@ -43,8 +35,6 @@ public final class MinecraftChatContentRenderer {
         Component rendered;
         if (node instanceof ChatNode.Reference reference) {
             rendered = renderReference(reference, context);
-        } else if (node instanceof ChatNode.PendingMention mention) {
-            rendered = styledRuns(mention.runs(), ChatStyle.EMPTY);
         } else if (node instanceof ChatNode.Item item) {
             rendered = styled(item.fallback(), item.style());
             if (item.item().isPresent()) {
@@ -90,7 +80,7 @@ public final class MinecraftChatContentRenderer {
 
     private Component linkLabel(ChatNode.Reference reference, ChatNode.Reference.Link link) {
         boolean decorate = link.automatic();
-        ChatStyle palette = decorate ? automaticStyle(link.uri()) : ChatStyle.EMPTY;
+        ChatStyle palette = decorate ? automaticStyle(link) : ChatStyle.EMPTY;
         if (reference.runs().size() == 1) {
             ChatNode.Text run = reference.runs().getFirst();
             String label = decorate ? "[" + run.text() + "]" : run.text();
@@ -112,14 +102,14 @@ public final class MinecraftChatContentRenderer {
                 style.underlined() || base.underlined(), style.strikethrough() || base.strikethrough());
     }
 
-    private static ChatStyle automaticStyle(URI uri) {
-        return switch (ChatResourceLinks.resource(uri)) {
-            case BILIBILI -> gradient(0x00AEEC, 0xFB7299);
-            case GITHUB -> gradient(0x58A6FF, 0xA371F7);
-            case MINECRAFT_WIKI -> gradient(0x55FF55, 0xFFAA00);
-            case MOJIRA -> gradient(0xFF5555, 0xFFAA00);
-            case MATRIX -> gradient(0xFFFFFF, 0xAAAAAA);
-            case GENERIC -> "mailto".equalsIgnoreCase(uri.getScheme())
+    private static ChatStyle automaticStyle(ChatNode.Reference.Link link) {
+        return switch (link.resource()) {
+            case "BILIBILI" -> gradient(0x00AEEC, 0xFB7299);
+            case "GITHUB" -> gradient(0x58A6FF, 0xA371F7);
+            case "MINECRAFT_WIKI" -> gradient(0x55FF55, 0xFFAA00);
+            case "MOJIRA" -> gradient(0xFF5555, 0xFFAA00);
+            case "MATRIX" -> gradient(0xFFFFFF, 0xAAAAAA);
+            default -> "mailto".equalsIgnoreCase(link.uri().getScheme())
                     ? gradient(0x55FFFF, 0x5555FF) : gradient(0x4EA5FF, 0x79C0FF);
         };
     }

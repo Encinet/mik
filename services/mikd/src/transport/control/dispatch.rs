@@ -234,6 +234,14 @@ impl Session<'_> {
                 None => reply(Code::Unsupported),
             },
             Some(Operation::Chat(ChatCommand {
+                operation: Some(ChatOperation::Resolve(request)),
+            })) if self.role == ConnectionRole::ChatUplink => {
+                let Some(service) = &services.chat else {
+                    return reply(Code::Unsupported);
+                };
+                chat::resolve(service, request)
+            }
+            Some(Operation::Chat(ChatCommand {
                 operation: Some(ChatOperation::Publish(publication)),
             })) if self.role == ConnectionRole::ChatUplink => {
                 let Some(service) = &services.chat else {
