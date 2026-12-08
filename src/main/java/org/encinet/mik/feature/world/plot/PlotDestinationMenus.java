@@ -148,7 +148,7 @@ final class PlotDestinationMenus {
                 .region("actions").primary((viewer, _) -> input(viewer, plot.id(), point));
         menu.control("titles", text(player, Message.PLOT_DESTINATION_TITLES, NamedTextColor.YELLOW))
                 .region("actions").primary((viewer, _) -> showTitleEditor(viewer, plot, point, point));
-        menu.control("public", text(player, point.publicAccess() ? Message.PLOT_DESTINATION_PUBLIC_ON : Message.PLOT_DESTINATION_PUBLIC_OFF, NamedTextColor.AQUA))
+        menu.control("public", UiTemplates.toggleLabel(text(player, point.publicAccess() ? Message.PLOT_DESTINATION_PUBLIC_ON : Message.PLOT_DESTINATION_PUBLIC_OFF, NamedTextColor.AQUA), point.publicAccess()))
                 .region("actions").selected(point.publicAccess()).primary((viewer, _) -> {
                     if (perform(viewer, () -> controller.publish(viewer, point))) openDetail(viewer, point.id());
                 });

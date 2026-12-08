@@ -45,6 +45,7 @@ import org.encinet.mik.shared.util.ShutdownSequence;
 import org.encinet.mik.shared.util.PlayerNames;
 import org.encinet.mik.shared.menu.ui.UiReadingPosition;
 import org.encinet.mik.shared.menu.ui.UiKey;
+import org.encinet.mik.shared.menu.ui.UiTemplates;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -558,9 +559,9 @@ public final class PlotModule implements Listener {
                     .region("settings").primary((viewer, _) -> openPlotAtmosphere(viewer, plotId));
             boolean inherited = registry.inheritsDisabledBlockUpdates(plot);
             boolean disabled = inherited || plot.blockUpdatesDisabled();
-            var updates = menu.control("block-updates", Component.text(t(player, disabled
+            var updates = menu.control("block-updates", UiTemplates.toggleLabel(Component.text(t(player, disabled
                             ? Message.PLOT_MENU_BLOCK_UPDATES_DISABLED : Message.PLOT_MENU_BLOCK_UPDATES_ALLOWED),
-                            NamedTextColor.YELLOW))
+                            NamedTextColor.YELLOW), disabled))
                     .region("settings").selected(disabled)
                     .tooltip(Component.text(t(player, Message.PLOT_MENU_BLOCK_UPDATES_HINT), NamedTextColor.WHITE));
             if (inherited) {
@@ -572,8 +573,8 @@ public final class PlotModule implements Listener {
                 }, _ -> handle.update(settingsDefinition(viewer, registry.byId(plotId), page)))));
             }
             if (!plot.subPlot() && RolePermissions.canModerate(player)) {
-                menu.control("addon-prison", Component.text(t(player, Message.PLOT_MENU_PRISON_ADDON),
-                                NamedTextColor.YELLOW))
+                menu.control("addon-prison", UiTemplates.toggleLabel(Component.text(t(player, Message.PLOT_MENU_PRISON_ADDON),
+                                NamedTextColor.YELLOW), PlotPrisons.enabled(plot)))
                         .region("settings").selected(PlotPrisons.enabled(plot))
                         .primary((viewer, _) -> perform(viewer, () -> {
                             prisons.toggle(plotId, viewer.getUniqueId(), RolePermissions.canModerate(viewer));

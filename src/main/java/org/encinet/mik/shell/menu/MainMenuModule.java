@@ -340,8 +340,8 @@ public class MainMenuModule {
 
     private Component pvpToggleLabel(Player player) {
         boolean enabled = pvpModule.isEnabled(player);
-        return Component.text(languageService.t(player, Message.MAIN_PVP_STATUS, enabled ? "on" : "off"),
-                enabled ? NamedTextColor.GREEN : NamedTextColor.WHITE);
+        return UiTemplates.toggleLabel(Component.text(languageService.t(player, Message.MAIN_PVP_STATUS, enabled ? "on" : "off"),
+                enabled ? NamedTextColor.GREEN : NamedTextColor.WHITE), enabled);
     }
 
     private Component simpleLabel(Player player, Message title) {
@@ -350,8 +350,8 @@ public class MainMenuModule {
 
     private Component afkStatusLabel(Player player) {
         boolean afk = afkService.isAfk(player.getUniqueId());
-        return Component.text(languageService.t(player, Message.MAIN_AFK_STATUS, afk ? "afk" : "online"),
-                afk ? NamedTextColor.YELLOW : NamedTextColor.GREEN);
+        return UiTemplates.toggleLabel(Component.text(languageService.t(player, Message.MAIN_AFK_STATUS, afk ? "afk" : "online"),
+                afk ? NamedTextColor.YELLOW : NamedTextColor.GREEN), afk);
     }
 
     private Component statLine(Player player, Message label, String value, NamedTextColor valueColor) {
