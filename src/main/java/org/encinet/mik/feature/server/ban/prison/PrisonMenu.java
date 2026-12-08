@@ -97,9 +97,14 @@ final class PrisonMenu {
                         .filter(inmate -> inmate.playerName().toLowerCase(Locale.ROOT)
                                 .contains(query.strip().toLowerCase(Locale.ROOT))).toList()))
                 .key(inmate -> UiKey.item(inmate.playerId()))
-                .label(inmate -> Component.text(inmate.playerName() + " · "
-                        + inmate.plot().name(), NamedTextColor.YELLOW))
+                .label(inmate -> Component.text(inmate.playerName() + " · " + room(inmate), NamedTextColor.YELLOW))
                 .selected((actor, inmate) -> service.prisoner(inmate.playerId()).ifPresent(live -> showInmate(actor, live))).build());
+    }
+
+    /** The action bar names a sub-plot cell; a prison without sub-plots is its own single cell. */
+    private static String room(PrisonAssignment inmate) {
+        if (inmate.cell().id().equals(inmate.plot().id())) return inmate.plot().name();
+        return inmate.plot().name() + " / " + inmate.cell().name();
     }
 
     private void showInmate(Player player, PrisonAssignment inmate) {

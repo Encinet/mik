@@ -88,7 +88,10 @@ public final class PrisonModule {
 
     public void openMenu(Player player) { menu.open(player); }
 
-    public void accountChanged(UUID id) { pendingAccounts.add(id); }
+    public void accountChanged(UUID id) {
+        pendingAccounts.add(id);
+        service.invalidatePlacement();
+    }
 
     private void joined(Player player) {
         var id = player.getUniqueId();
@@ -107,7 +110,10 @@ public final class PrisonModule {
     private void tick() {
         service.tickLandings();
         boolean refresh = ++ticks >= STATUS_INTERVAL_TICKS;
-        if (refresh) ticks = 0;
+        if (refresh) {
+            ticks = 0;
+            service.invalidatePlacement();
+        }
         for (UUID id : pendingAccounts) {
             if (confined(id) && Bukkit.getPlayer(id) != null) service.track(id);
         }

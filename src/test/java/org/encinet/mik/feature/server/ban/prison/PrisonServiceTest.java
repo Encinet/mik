@@ -32,6 +32,8 @@ class PrisonServiceTest {
     private final Player player = mock(Player.class);
     private final BanManager bans = mock(BanManager.class);
     private final PlotPrisons plots = mock(PlotPrisons.class);
+    private final BanRecord ban = new BanRecord(1, ACCOUNT, "Jailed", "jailed",
+            "reason", "Admin", Instant.EPOCH, Instant.EPOCH, null, null, BanRecord.Origin.MIK);
 
     PrisonServiceTest() {
         when(world.getUID()).thenReturn(WORLD);
@@ -40,8 +42,8 @@ class PrisonServiceTest {
         when(player.getUniqueId()).thenReturn(ACCOUNT);
         when(player.getWidth()).thenReturn(0.6);
         when(player.getHeight()).thenReturn(1.8);
-        when(bans.active(ACCOUNT, null)).thenReturn(Optional.of(new BanRecord(1, ACCOUNT, "Jailed", "jailed",
-                "reason", "Admin", Instant.EPOCH, Instant.EPOCH, null, null, BanRecord.Origin.MIK)));
+        when(bans.active(ACCOUNT, null)).thenReturn(Optional.of(ban));
+        when(bans.activeRecords()).thenReturn(List.of(ban));
     }
 
     @Test

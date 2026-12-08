@@ -5,43 +5,77 @@ import org.encinet.mik.feature.server.ban.BanSeverity;
 import org.encinet.mik.feature.world.plot.Plot;
 import org.encinet.mik.feature.world.plot.PlotPrisons.Region;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 
 record PrisonAssignment(BanRecord ban, Plot plot, Plot cell) {
-    static PrisonAssignment select(BanRecord ban, List<Region> prisons, Predicate<UUID> loaded) {
-        UUID player = ban.playerUuid();
-        if (player == null) return null;
-        Region best = null;
-        long bestScore = 0;
-        for (Region region : prisons) {
-            Plot plot = region.plot();
-            if (!loaded.test(plot.world())) continue;
-            long score = score(player, plot.id());
-            if (best == null || wins(plot.id(), score, best.plot().id(), bestScore)) {
-                best = region;
-                bestScore = score;
-            }
+    /** Older sentences pick first, so a new ban never takes a cell away from an existing inmate. */
+    private static final Comparator<BanRecord> BY_AGE = Comparator
+            .comparing(BanRecord::createdAt)
+            .thenComparingLong(BanRecord::id);
+
+    /**
+     * Places each active sentence in its own cell: one inmate per cell, cells are the capacity.
+     * An account whose sentence finds no free cell in any loaded prison is left unplaced, so the
+     * ban is enforced without a cell instead of sharing a room.
+     */
+    static Map<UUID, PrisonAssignment> place(List<BanRecord> bans, List<Region> prisons, Predicate<UUID> loaded) {
+        List<Region> candidates = prisons.stream().filter(region -> loaded.test(region.plot().world())).toList();
+        if (candidates.isEmpty()) return Map.of();
+        Set<UUID> taken = new HashSet<>();
+        Map<UUID, PrisonAssignment> placed = new HashMap<>();
+        for (BanRecord ban : bans.stream().filter(ban -> ban.playerUuid() != null).sorted(BY_AGE).toList()) {
+            if (placed.containsKey(ban.playerUuid())) continue;
+            Allocation allocation = allocate(ban.playerUuid(), candidates, taken);
+            if (allocation == null) continue;
+            placed.put(ban.playerUuid(), new PrisonAssignment(ban, allocation.region().plot(), allocation.cell()));
+            taken.add(allocation.cell().id());
         }
-        if (best == null) return null;
-        Plot cell = best.plot();
-        bestScore = 0;
-        boolean found = false;
-        for (Plot candidate : best.cells()) {
-            long score = score(player, candidate.id());
-            if (!found || wins(candidate.id(), score, cell.id(), bestScore)) {
-                cell = candidate;
-                bestScore = score;
-                found = true;
-            }
-        }
-        return new PrisonAssignment(ban, best.plot(), cell);
+        return Map.copyOf(placed);
     }
 
-    private static boolean wins(UUID id, long score, UUID best, long bestScore) {
-        int order = Long.compareUnsigned(score, bestScore);
-        return order > 0 || (order == 0 && id.compareTo(best) < 0);
+    private static Allocation allocate(UUID player, List<Region> prisons, Set<UUID> taken) {
+        List<ScoredRegion> ranked = new ArrayList<>(prisons.size());
+        for (Region region : prisons) ranked.add(new ScoredRegion(score(player, region.plot().id()), region));
+        ranked.sort((left, right) -> compare(left.region().plot().id(), left.score(),
+                right.region().plot().id(), right.score()));
+        for (ScoredRegion candidate : ranked) {
+            Plot cell = freeCell(player, candidate.region(), taken);
+            if (cell != null) return new Allocation(candidate.region(), cell);
+        }
+        return null;
+    }
+
+    private static Plot freeCell(UUID player, Region region, Set<UUID> taken) {
+        if (region.cells().isEmpty()) return taken.contains(region.plot().id()) ? null : region.plot();
+        Plot best = null;
+        long bestScore = 0;
+        for (Plot candidate : region.cells()) {
+            if (taken.contains(candidate.id())) continue;
+            long score = score(player, candidate.id());
+            if (best == null || compare(candidate.id(), score, best.id(), bestScore) < 0) {
+                best = candidate;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private record ScoredRegion(long score, Region region) { }
+
+    private record Allocation(Region region, Plot cell) { }
+
+    /** Preference order of hashed scores; the id tiebreak keeps catalog order out of the result. */
+    private static int compare(UUID id, long score, UUID other, long otherScore) {
+        int order = Long.compareUnsigned(otherScore, score);
+        return order != 0 ? order : id.compareTo(other);
     }
 
     private static long score(UUID player, UUID candidate) {
