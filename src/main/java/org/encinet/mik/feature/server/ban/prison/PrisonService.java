@@ -21,7 +21,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -37,6 +36,7 @@ final class PrisonService implements AutoCloseable {
     // Only used by the server thread. A session caches derived results and never authorizes a ban.
     private final Map<UUID, Session> sessions = new HashMap<>();
     private volatile Map<UUID, Height> worlds = Map.of();
+    private volatile Placement placement;
 
     PrisonService(JavaPlugin plugin, LanguageService language, BanManager bans, PlotPrisons plots) {
         this.language = language;
@@ -83,16 +83,12 @@ final class PrisonService implements AutoCloseable {
     }
 
     List<PrisonAssignment> prisoners() {
-        List<Region> regions = prisons();
-        Map<UUID, Height> available = worlds;
-        return bans.activeRecords().stream().map(ban -> PrisonAssignment.select(ban, regions, available::containsKey))
-                .filter(Objects::nonNull).sorted(BY_NAME).toList();
+        return placement().byPlayer().values().stream().sorted(BY_NAME).toList();
     }
 
     /** Configuration may read immutable ban and plot snapshots on an async thread. */
     PrisonAssignment assignment(UUID playerId) {
-        BanRecord ban = activeBan(playerId);
-        return ban == null ? null : PrisonAssignment.select(ban, prisons(), worlds::containsKey);
+        return activeBan(playerId) == null ? null : placement().byPlayer().get(playerId);
     }
 
     CompletableFuture<Location> prepare(PrisonAssignment inmate) {
@@ -103,8 +99,7 @@ final class PrisonService implements AutoCloseable {
         BanRecord ban = activeBan(playerId);
         if (ban == null) return Optional.empty();
         Session session = sessions.get(playerId);
-        return Optional.ofNullable(session == null
-                ? PrisonAssignment.select(ban, prisons(), worlds::containsKey) : assignment(session, ban));
+        return Optional.ofNullable(session == null ? assignment(playerId) : assignment(session, ban));
     }
 
     boolean confined(UUID playerId) { return activeBan(playerId) != null; }
@@ -112,20 +107,33 @@ final class PrisonService implements AutoCloseable {
     private BanRecord activeBan(UUID playerId) { return bans.active(playerId, null).orElse(null); }
 
     private PrisonAssignment assignment(Session session, BanRecord ban) {
-        List<Region> regions = prisons();
-        Map<UUID, Height> available = worlds;
-        if (session.regions != regions || session.worlds != available) {
-            PrisonAssignment next = PrisonAssignment.select(ban, regions, available::containsKey);
+        Placement placements = placement();
+        if (session.placements != placements) {
+            PrisonAssignment next = placements.byPlayer().get(ban.playerUuid());
             if (next == null || !next.sameRoom(session.assignment)) session.clearLanding();
             session.assignment = next;
-            session.regions = regions;
-            session.worlds = available;
+            session.placements = placements;
         } else if (session.assignment != null && session.assignment.ban() != ban) {
             var current = session.assignment;
             session.assignment = new PrisonAssignment(ban, current.plot(), current.cell());
         }
         return session.assignment;
     }
+
+    /** Rebuilds cell placements once per catalog, world set, or explicit invalidation. */
+    private Placement placement() {
+        Placement current = placement;
+        List<Region> regions = prisons();
+        Map<UUID, Height> available = worlds;
+        if (current != null && current.regions() == regions && current.worlds() == available) return current;
+        Placement next = new Placement(regions, available,
+                PrisonAssignment.place(bans.activeRecords(), regions, available::containsKey));
+        placement = next;
+        return next;
+    }
+
+    /** Drops cached cell placements so the next read reflects changed bans. */
+    void invalidatePlacement() { placement = null; }
 
     void onJoin(Player player) {
         UUID playerId = player.getUniqueId();
@@ -255,11 +263,11 @@ final class PrisonService implements AutoCloseable {
         landing.close();
         sessions.clear();
         worlds = Map.of();
+        placement = null;
     }
 
     private static final class Session {
-        List<Region> regions;
-        Map<UUID, Height> worlds;
+        Placement placements;
         PrisonAssignment assignment;
         Location entrance;
         Location teleportTarget;
@@ -271,4 +279,7 @@ final class PrisonService implements AutoCloseable {
             entrance = null;
         }
     }
+
+    private record Placement(List<Region> regions, Map<UUID, Height> worlds,
+                             Map<UUID, PrisonAssignment> byPlayer) { }
 }
