@@ -50,9 +50,23 @@ public final class PlotFaweHook {
 
     @Subscribe
     public void onSession(EditSessionEvent event) {
-        if (event.getStage() != EditSession.Stage.BEFORE_CHANGE
-                || event.getActor() == null || !event.getActor().isPlayer() || event.getWorld() == null) return;
-        PlotFaweProcessor processor = TaskManager.taskManager().sync(() -> {
+        if (event.getActor() == null || !event.getActor().isPlayer() || event.getWorld() == null) return;
+        if (event.getStage() == EditSession.Stage.BEFORE_CHANGE) {
+            // The batch processor has to be registered while the extent is still the chunk queue, so
+            // it also covers pasted chunk sets that never call Extent#setBlock.
+            PlotFaweProcessor processor = processorFor(event);
+            if (processor != null) event.setExtent(event.getExtent().addProcessor(processor));
+        } else if (event.getStage() == EditSession.Stage.BEFORE_HISTORY) {
+            // Last wrap stage: re-asserting here means a plugin that wrapped after us cannot leave
+            // the queue unguarded, because FAWE discards an extent it does not recognise.
+            if (PlotFaweProcessor.isGuard(event.getExtent())) return;
+            PlotFaweProcessor processor = processorFor(event);
+            if (processor != null) event.setExtent(processor.construct(event.getExtent()));
+        }
+    }
+
+    private PlotFaweProcessor processorFor(EditSessionEvent event) {
+        return TaskManager.taskManager().sync(() -> {
             // A FAWE configuration reload can replace its in-memory allowance list.
             allowFallbackExtent();
             World world = BukkitAdapter.adapt(event.getWorld());
@@ -62,6 +76,5 @@ public final class PlotFaweHook {
             boolean member = staff || event.getActor().hasPermission(RolePermissions.MEMBER);
             return new PlotFaweProcessor(registry, world.getUID(), event.getActor().getUniqueId(), member, staff);
         });
-        if (processor != null) event.setExtent(event.getExtent().addProcessor(processor));
     }
 }

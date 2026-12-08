@@ -87,6 +87,11 @@ public final class PlotFaweProcessor implements IBatchProcessor {
         return ProcessorScope.REMOVING_BLOCKS;
     }
 
+    /** Whether the outermost extent is already this session's guard. */
+    static boolean isGuard(Extent extent) {
+        return extent instanceof Guard;
+    }
+
     private boolean allowed(int x, int y, int z, String permission) {
         return registry.allowed(world, x, y, z, actor, member, staff, permission);
     }
