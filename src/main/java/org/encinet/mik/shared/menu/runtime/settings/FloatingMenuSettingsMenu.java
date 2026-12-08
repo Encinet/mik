@@ -32,7 +32,7 @@ public final class FloatingMenuSettingsMenu {
                                 UiReadingPosition position, Consumer<UiReadingPosition> browse) {
         var theme = selected.theme();
         var sample = preview(selected,text);
-        var motion = Ui.button(label(text,selected.reducedMotion() ? Message.CURRENT_ON : Message.CURRENT_OFF,theme,UiColorRole.TEXT))
+        var motion = Ui.button(UiTemplates.toggleLabel(label(text,selected.reducedMotion() ? Message.CURRENT_ON : Message.CURRENT_OFF,theme,UiColorRole.TEXT),selected.reducedMotion()))
                 .key("reduced-motion").singleLine().selected(selected.reducedMotion())
                 .tooltip(label(text,Message.INTERFACE_REDUCED_MOTION_HINT,theme,UiColorRole.TEXT))
                 .primary((player,_) -> actions.change().accept(player,current -> current.withReducedMotion(!current.reducedMotion()))).build();

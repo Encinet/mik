@@ -1,7 +1,9 @@
 package org.encinet.mik.shared.menu.ui;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import java.util.List;
+import java.util.Objects;
 import org.encinet.mik.shared.menu.FloatingMenuTextWidth;
 
 /** Structural recipes for pages assembled through named content ports. */
@@ -331,6 +333,15 @@ public final class UiTemplates {
                 UiChild.grid(UiKey.named("footer"), footer, GridSlot.cell(2, 0).withColumnSpan(3)));
         return focus(new UiContainer(UiKey.named("workbench"), layout, children, UiStyle.PLAIN, UiSizing.CONTENT), UiKey.named("model-space"));
     }
+    /**
+     * A leading checkbox is the only reliable reading of a two-state switch: the shared surface highlight
+     * already means selection, and adaptive summaries truncate a label's tail once it stops fitting.
+     */
+    public static Component toggleLabel(Component label, boolean checked) {
+        return Component.text(checked ? "[√] " : "[  ] ", checked ? NamedTextColor.GREEN : NamedTextColor.GRAY)
+                .append(Objects.requireNonNull(label, "label"));
+    }
+
     private static UiNode all(UiLayout layout) {
         return new UiPort(UiKey.named("content"), layout, UiStyle.PLAIN, UiSizing.CONTENT, List.of("*"), UiRole.TEXT);
     }

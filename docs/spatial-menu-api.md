@@ -14,7 +14,7 @@
 | 局部测量结果 | `UiFrame` |
 | 页面、嵌入与导航 | `MenuScene`、`MenuPanel`、`FloatingMenuHandle`、`FloatingMenuFlow` |
 
-`MenuScene.Entry` 是组件投影后的索引。内容类型与交互语义分开：物品可以是按钮，只读文字不持有业务动作；`selected(false)` 和 `selected(true)` 都表示选择控件。禁用项保留原因和可指向区域。
+`MenuScene.Entry` 是组件投影后的索引。内容类型与交互语义分开：物品可以是按钮，只读文字不持有业务动作；`selected(false)` 和 `selected(true)` 都表示选择控件。禁用项保留原因和可指向区域。布尔开关不能只靠这个高光表达开与关：高光同时表示「当前所在项」，开关须以 `UiTemplates.toggleLabel(label, checked)` 在行首给出 `[√]`／`[  ]`。
 
 ## 直接组合
 
@@ -182,6 +182,7 @@ UiNode preview = Ui.excerpt(
 | `UiTemplates.centeredBar(center, leading, trailing)` | 两侧对称避让，中心不随缺少某侧操作偏移 |
 | `UiTemplates.actionRow(content, actions)` | 内容靠起点、操作靠末端，窄处整组换行 |
 | `UiTemplates.disclosure(key, summary, toggle, expanded, body)` | 受控展开组；标题与开关持续显示，只有展开时构建正文 |
+| `UiTemplates.toggleLabel(label, checked)` | 布尔开关的行首选择框；选择高光已被「当前所在项」占用，状态只能由标签自述 |
 | `UiLayouts.preferredWidth(width, layout)` | 与文字长度无关的自然宽度，仍服从宿主约束 |
 | `UiSurface.stretchingContent()` | 将已分配的面板内宽度传给正文，适合独立搜索工具栏；默认仍按正文自然宽度排版 |
 

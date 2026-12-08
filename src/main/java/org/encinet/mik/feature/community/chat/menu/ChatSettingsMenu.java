@@ -92,12 +92,12 @@ public final class ChatSettingsMenu {
     }
 
     private Component toggleLabel(Player player, Message label, boolean enabled) {
-        return Component.text(languageService.t(player, label),
+        return UiTemplates.toggleLabel(Component.text(languageService.t(player, label),
                         enabled ? NamedTextColor.GREEN : NamedTextColor.WHITE)
                 .append(Component.newline())
                 .append(Component.text(languageService.t(player,
                                 enabled ? Message.CURRENT_ON : Message.CURRENT_OFF),
-                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW)), enabled);
     }
 
     private boolean mentionEnabled(ChatSettingsStore.ChatSettings settings, ChatMentionSetting setting) {

@@ -271,12 +271,12 @@ public class TeleportPreferenceModule implements Listener {
     }
 
     private Component afkToggleLabel(Player player, boolean enabled) {
-        return Component.text(languageService.t(player, Message.TELEPORT_BLOCK_AFK),
+        return UiTemplates.toggleLabel(Component.text(languageService.t(player, Message.TELEPORT_BLOCK_AFK),
                         enabled ? NamedTextColor.GREEN : NamedTextColor.WHITE)
                 .append(Component.newline())
                 .append(Component.text(languageService.t(player,
                                 enabled ? Message.CURRENT_ON : Message.CURRENT_OFF),
-                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW)), enabled);
     }
 
     private Message policyMessage(TeleportPolicy policy) {

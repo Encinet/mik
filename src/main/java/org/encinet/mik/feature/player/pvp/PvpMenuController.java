@@ -273,12 +273,12 @@ final class PvpMenuController implements AutoCloseable {
     }
 
     private Component toggleLabel(Player viewer, PvpSettingKey settingKey, boolean enabled) {
-        return Component.text(languageService.t(viewer, settingKey.label()),
+        return UiTemplates.toggleLabel(Component.text(languageService.t(viewer, settingKey.label()),
                         enabled ? NamedTextColor.GREEN : NamedTextColor.WHITE)
                 .append(Component.newline())
                 .append(Component.text(languageService.t(viewer,
                                 enabled ? Message.CURRENT_ON : Message.CURRENT_OFF),
-                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+                        enabled ? NamedTextColor.GREEN : NamedTextColor.YELLOW)), enabled);
     }
 
     private Component adminPlayerLabel(Player viewer, Player target) {
