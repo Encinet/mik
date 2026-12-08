@@ -7,6 +7,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.Levelled;
 import org.bukkit.block.data.Waterlogged;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
@@ -16,16 +17,31 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 final class VehicleWorld implements VehiclePhysics.Environment {
+    /** What a moving vehicle did to one struck entity: how hard it hit and which way the vehicle travelled. */
+    record Impact(LivingEntity entity, double speed, VehicleVector direction) { }
+
     private record BlockPosition(int coordinateX, int coordinateY, int coordinateZ) { }
+    private record Obstacle(VehicleCollision.Box box, LivingEntity entity) { }
     private final World world;
     private final Map<BlockPosition, List<VehicleCollision.Box>> blocks = new HashMap<>();
     private final List<VehicleCollision.Box> otherVehicles;
+    private final Predicate<LivingEntity> collidableEntity;
+    private final BiConsumer<LivingEntity, Impact> entityImpact;
 
     VehicleWorld(World world, List<VehicleCollision.Box> otherVehicles) {
+        this(world, otherVehicles, _ -> true, (_, _) -> { });
+    }
+
+    VehicleWorld(World world, List<VehicleCollision.Box> otherVehicles,
+                 Predicate<LivingEntity> collidableEntity, BiConsumer<LivingEntity, Impact> entityImpact) {
         this.world = world;
         this.otherVehicles = otherVehicles;
+        this.collidableEntity = collidableEntity;
+        this.entityImpact = entityImpact;
     }
 
     @Override public double groundDistance(VehicleVector point, double maximum) {
@@ -91,12 +107,16 @@ final class VehicleWorld implements VehiclePhysics.Environment {
 
     void move(VehicleBody body, VehiclePhysics.Motion motion) {
         VehicleVector remaining = motion.displacement();
+        VehicleVector travel = motion.displacement();
+        VehicleVector heading = travel.length() > 1.0E-9 ? travel.multiply(1 / travel.length()) : VehicleVector.ZERO;
+        List<LivingEntity> entities = livingEntities(body, remaining);
         Quaterniond oldOrientation = new Quaterniond(body.orientation);
         body.orientation.set(motion.orientation());
         var shape = body.hull.local(body);
         var previousHull = motion.previousHull() == null ? shape : motion.previousHull();
         for (int iteration = 0; iteration < 4; iteration++) {
             VehicleCollision.Hit first = null;
+            LivingEntity firstEntity = null;
             var boxes = body.placed(shape, body.orientation);
             var previous = previousHull == shape && body.orientation.equals(oldOrientation) ? boxes : body.placed(previousHull, oldOrientation);
             for (int index = 0; index < boxes.size(); index++) {
@@ -105,12 +125,15 @@ final class VehicleWorld implements VehiclePhysics.Environment {
                 VehicleVector minimum = minimum(box.center().subtract(box.extent()), old.center().subtract(old.extent()));
                 VehicleVector maximum = maximum(box.center().add(box.extent()), old.center().add(old.extent()));
                 VehicleCollision.Box broad = VehicleCollision.Box.axisAligned(minimum, maximum);
-                for (VehicleCollision.Box obstacle : obstacles(broad, remaining)) {
-                    VehicleCollision.Hit hit = VehicleCollision.sweep(box, remaining, obstacle);
-                    VehicleCollision.Hit oldHit = previous == boxes ? hit : VehicleCollision.sweep(old, remaining, obstacle);
+                for (Obstacle obstacle : obstacles(broad, remaining, entities)) {
+                    VehicleCollision.Hit hit = VehicleCollision.sweep(box, remaining, obstacle.box());
+                    VehicleCollision.Hit oldHit = previous == boxes ? hit : VehicleCollision.sweep(old, remaining, obstacle.box());
                     if (oldHit != null && (hit == null || oldHit.fraction() < hit.fraction())) hit = oldHit;
                     if (hit != null && (first == null || hit.fraction() < first.fraction()
-                            || hit.fraction() == first.fraction() && hit.penetration() > first.penetration())) first = hit;
+                            || hit.fraction() == first.fraction() && hit.penetration() > first.penetration())) {
+                        first = hit;
+                        firstEntity = obstacle.entity();
+                    }
                 }
             }
             if (first == null) { body.position = body.position.add(remaining); return; }
@@ -119,6 +142,7 @@ final class VehicleWorld implements VehiclePhysics.Environment {
             double impact = body.velocity.dot(first.normal());
             if (impact < 0) {
                 body.health = Math.max(0, body.health - Math.max(0, -impact - 4) * 0.7);
+                if (firstEntity != null) entityImpact.accept(firstEntity, new Impact(firstEntity, -impact, heading));
                 body.velocity = body.velocity.subtract(first.normal().multiply(impact));
             }
             if (first.normal().coordinateY() > 0.5) {
@@ -136,6 +160,46 @@ final class VehicleWorld implements VehiclePhysics.Environment {
             if (remaining.length() < 1.0E-6 && first.penetration() < 0.01) return;
         }
         body.velocity = VehicleVector.ZERO;
+    }
+
+    private List<LivingEntity> livingEntities(VehicleBody body, VehicleVector travel) {
+        VehicleVector start = body.origin();
+        VehicleVector end = start.add(travel);
+        double radius = body.collisionRadius;
+        BoundingBox query = new BoundingBox(
+                Math.min(start.coordinateX(), end.coordinateX()) - radius - 1,
+                Math.min(start.coordinateY(), end.coordinateY()) - radius - 1,
+                Math.min(start.coordinateZ(), end.coordinateZ()) - radius - 1,
+                Math.max(start.coordinateX(), end.coordinateX()) + radius + 1,
+                Math.max(start.coordinateY(), end.coordinateY()) + radius + 1,
+                Math.max(start.coordinateZ(), end.coordinateZ()) + radius + 1);
+        return world.getNearbyEntities(query).stream()
+                .filter(LivingEntity.class::isInstance)
+                .map(LivingEntity.class::cast)
+                .filter(entity -> entity.isValid() && !entity.isDead() && collidableEntity.test(entity))
+                .toList();
+    }
+
+    private List<Obstacle> obstacles(VehicleCollision.Box box, VehicleVector travel, List<LivingEntity> entities) {
+        List<Obstacle> result = new ArrayList<>();
+        for (VehicleCollision.Box obstacle : obstacles(box, travel)) result.add(new Obstacle(obstacle, null));
+        VehicleVector extent = box.extent().add(new VehicleVector(0.1, 0.1, 0.1));
+        double minimumX = box.center().coordinateX() - extent.coordinateX() + Math.min(0, travel.coordinateX());
+        double maximumX = box.center().coordinateX() + extent.coordinateX() + Math.max(0, travel.coordinateX());
+        double minimumY = box.center().coordinateY() - extent.coordinateY() + Math.min(0, travel.coordinateY());
+        double maximumY = box.center().coordinateY() + extent.coordinateY() + Math.max(0, travel.coordinateY());
+        double minimumZ = box.center().coordinateZ() - extent.coordinateZ() + Math.min(0, travel.coordinateZ());
+        double maximumZ = box.center().coordinateZ() + extent.coordinateZ() + Math.max(0, travel.coordinateZ());
+        for (LivingEntity living : entities) {
+            BoundingBox bounds = living.getBoundingBox();
+            if (bounds.getMaxX() < minimumX || bounds.getMinX() > maximumX
+                    || bounds.getMaxY() < minimumY || bounds.getMinY() > maximumY
+                    || bounds.getMaxZ() < minimumZ || bounds.getMinZ() > maximumZ) continue;
+            result.add(new Obstacle(VehicleCollision.Box.axisAligned(
+                    new VehicleVector(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ()),
+                    new VehicleVector(bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ())), living));
+        }
+        return result;
     }
 
     private List<VehicleCollision.Box> obstacles(VehicleCollision.Box box, VehicleVector travel) {
