@@ -145,11 +145,11 @@ impl SyncPage {
 }
 
 pub(super) fn head(connection: &Connection) -> Result<i64, HistoryError> {
-    Ok(connection.query_row(
-        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='chat_messages'),0)",
-        [],
-        |row| row.get(0),
-    )?)
+    Ok(connection
+        .prepare_cached(
+            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='chat_messages'),0)",
+        )?
+        .query_row([], |row| row.get(0))?)
 }
 
 pub(super) fn sync_page(
