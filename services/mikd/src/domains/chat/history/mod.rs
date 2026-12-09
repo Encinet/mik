@@ -456,11 +456,8 @@ fn insert_entry(
         Admission::Native(event) => {
             let key = event.key(&record.platform)?;
             let prior = transaction
-                .query_row(
-                    "SELECT message_id FROM chat_messages WHERE source_key=?1",
-                    [&key],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT message_id FROM chat_messages WHERE source_key=?1")?
+                .query_row([&key], |row| row.get(0))
                 .optional()?;
             source_key = Some(key);
             prior
@@ -490,38 +487,35 @@ fn insert_entry(
     }
     let conversation = channel;
     let previous: Option<String> = transaction
-        .query_row(
-            "SELECT order_key FROM chat_conversations WHERE conversation=?1",
-            [&conversation],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT order_key FROM chat_conversations WHERE conversation=?1")?
+        .query_row([&conversation], |r| r.get(0))
         .optional()?;
     let order_key = next_order(previous.as_deref(), now)?;
-    let inserted = transaction.execute("INSERT INTO chat_messages(message_id,source_key,channel,restricted,recorded_at,record,order_key,submission_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(message_id) DO NOTHING",
-        params![entry.message_id, source_key, channel, entry.visibility.is_some(), now, record.encode_to_vec(), order_key, paper_key])?;
+    let inserted = transaction
+        .prepare_cached("INSERT INTO chat_messages(message_id,source_key,channel,restricted,recorded_at,record,order_key,submission_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(message_id) DO NOTHING")?
+        .execute(params![entry.message_id, source_key, channel, entry.visibility.is_some(), now, record.encode_to_vec(), order_key, paper_key])?;
     if inserted == 0 {
         return Err(HistoryError::Conflict);
     }
     let cursor = transaction.last_insert_rowid();
     if let Some(visibility) = &entry.visibility {
+        let mut viewers = transaction.prepare_cached("INSERT INTO chat_viewers VALUES (?1,?2)")?;
         for viewer in &visibility.player_ids {
-            transaction.execute(
-                "INSERT INTO chat_viewers VALUES (?1,?2)",
-                params![cursor, viewer],
-            )?;
+            viewers.execute(params![cursor, viewer])?;
         }
     }
-    transaction.execute("INSERT INTO chat_conversations VALUES (?1,?2) ON CONFLICT(conversation) DO UPDATE SET order_key=excluded.order_key", params![conversation, order_key])?;
+    transaction
+        .prepare_cached("INSERT INTO chat_conversations VALUES (?1,?2) ON CONFLICT(conversation) DO UPDATE SET order_key=excluded.order_key")?
+        .execute(params![conversation, order_key])?;
     if let Admission::Web(receipt, _) = &append.admission {
-        transaction.execute(
-            "INSERT INTO chat_requests VALUES (?1,?2,?3,?4)",
-            params![
+        transaction
+            .prepare_cached("INSERT INTO chat_requests VALUES (?1,?2,?3,?4)")?
+            .execute(params![
                 receipt.sender,
                 receipt.request_id,
                 receipt.fingerprint,
                 cursor
-            ],
-        )?;
+            ])?;
     }
     Ok(Saved {
         message_id: entry.message_id.clone(),
@@ -539,8 +533,13 @@ fn saved_web(
     cutoff: i64,
 ) -> Result<Option<String>, HistoryError> {
     validate_receipt(receipt)?;
-    let existing = db.query_row("SELECT r.fingerprint,m.message_id FROM chat_requests r JOIN chat_messages m ON m.cursor=r.message_cursor WHERE r.sender=?1 AND r.request_id=?2 AND m.recorded_at>?3",
-        params![receipt.sender, receipt.request_id, cutoff], |row| Ok((row.get::<_, String>(0)?, row.get(1)?))).optional()?;
+    let existing = db
+        .prepare_cached("SELECT r.fingerprint,m.message_id FROM chat_requests r JOIN chat_messages m ON m.cursor=r.message_cursor WHERE r.sender=?1 AND r.request_id=?2 AND m.recorded_at>?3")?
+        .query_row(
+            params![receipt.sender, receipt.request_id, cutoff],
+            |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
+        )
+        .optional()?;
     existing
         .map(|(fingerprint, id)| {
             if fingerprint == receipt.fingerprint {
@@ -559,11 +558,10 @@ fn saved_paper(
     cutoff: i64,
 ) -> Result<Option<String>, HistoryError> {
     let stored = db
-        .query_row(
+        .prepare_cached(
             "SELECT submission_key FROM chat_messages WHERE message_id=?1 AND recorded_at>?2",
-            params![id, cutoff],
-            |r| r.get::<_, Option<Vec<u8>>>(0),
-        )
+        )?
+        .query_row(params![id, cutoff], |r| r.get::<_, Option<Vec<u8>>>(0))
         .optional()?;
     stored
         .map(|key| {
